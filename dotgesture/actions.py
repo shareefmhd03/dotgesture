@@ -743,3 +743,83 @@ class WindowGrab:
             self.active, self.fist = False, 0
             self.ended = now if now is not None else self.ended
             self.log("open hand → dropped window")
+
+
+class TwoHands:
+    """Gestures made with both hands.
+
+    - Both hands pinch, then move apart / together: zoom in / out (Ctrl + mouse wheel, which
+      zooms photos, web pages and documents around the cursor).
+    - Both hands make an L (like framing a photo) and hold it: full screenshot (Win+PrtScn,
+      saved in the Pictures > Screenshots folder).
+    While the second hand is in one of these poses the main hand's clicks and cursor are
+    held off, so starting a zoom doesn't click or move things."""
+
+    ZOOM_FRAMES = 2       # frames with both hands pinched before zooming starts
+    ZOOM_STEP = 0.07      # change in log(distance between hands) per zoom notch
+    ZOOM_NOISE = 0.004    # smaller per-frame changes are hand shake
+    END_FRAMES = 3        # frames without the two-hand pinch that end the zoom
+    SHOT_HOLD = 0.5       # s both L's must be held
+    SHOT_GAP = 2.0        # s before another screenshot can be taken
+
+    def __init__(self, log):
+        self.log = log
+        self.zooming = False
+        self.both = self.off = 0
+        self.ref = None
+        self.acc = 0.0
+        self.notches = 0
+        self.l_since = None
+        self.shot_ready = True
+        self.last_shot = -10.0
+        self.busy = False
+
+    def update(self, now, raw1, raw2, p1, p2, allowed=True):
+        """raw1/raw2: main / second hand pose (raw2 None when there's no second hand);
+        p1/p2: the two pinch points (thumb-index midpoints) in frame coordinates."""
+        pinching = allowed and raw1 == "pinch" and raw2 == "pinch" and p1 and p2
+        # ---- zoom
+        if not self.zooming:
+            self.both = self.both + 1 if pinching else 0
+            if self.both >= self.ZOOM_FRAMES:
+                pyautogui.keyDown("ctrl")
+                self.zooming, self.off, self.acc, self.notches = True, 0, 0.0, 0
+                self.ref = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+                self.log("Two-hand pinch: move hands apart to zoom in, together to zoom out")
+        else:
+            if pinching:
+                self.off = 0
+                d = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+                if self.ref and d > 1e-3:
+                    delta = math.log(d / self.ref)
+                    self.ref = d
+                    if abs(delta) >= self.ZOOM_NOISE:
+                        self.acc += delta
+                while self.acc >= self.ZOOM_STEP:
+                    send_wheel(120); self.acc -= self.ZOOM_STEP; self.notches += 1
+                while self.acc <= -self.ZOOM_STEP:
+                    send_wheel(-120); self.acc += self.ZOOM_STEP; self.notches -= 1
+            else:
+                self.off += 1
+                if self.off >= self.END_FRAMES or not allowed:
+                    self.stop()
+        # ---- screenshot
+        both_l = allowed and raw1 == "L" and raw2 == "L"
+        if not both_l:
+            self.l_since = None
+            if raw1 != "L" or raw2 != "L":
+                self.shot_ready = True        # hands left the pose: may shoot again
+        elif self.l_since is None:
+            self.l_since = now
+        elif (self.shot_ready and now - self.l_since >= self.SHOT_HOLD
+              and now - self.last_shot >= self.SHOT_GAP):
+            pyautogui.hotkey("win", "printscreen")
+            self.shot_ready, self.last_shot = False, now
+            self.log("Two-hand L → screenshot saved (Pictures > Screenshots)")
+        self.busy = self.zooming or raw2 in ("pinch", "L")
+
+    def stop(self):
+        if self.zooming:
+            pyautogui.keyUp("ctrl")
+            self.zooming = False
+            self.log(f"Zoom done ({'+' if self.notches >= 0 else ''}{self.notches} steps)")

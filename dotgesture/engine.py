@@ -170,6 +170,20 @@ class Engine:
             min_hand_detection_confidence=0.6, min_hand_presence_confidence=0.6,
             min_tracking_confidence=0.6)
         landmarker = vision.HandLandmarker.create_from_options(opts)
+        # A second tracker that follows two hands. Looking for a second hand is costly (the
+        # hand finder runs on every frame while fewer hands than wanted are tracked), so the
+        # one-hand tracker does the everyday work; this one only checks for a second hand a
+        # couple of times a second, and takes over while both hands are in view.
+        opts2 = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=MODEL_PATH),
+            running_mode=vision.RunningMode.VIDEO, num_hands=2,
+            min_hand_detection_confidence=0.6, min_hand_presence_confidence=0.6,
+            min_tracking_confidence=0.6)
+        landmarker2 = vision.HandLandmarker.create_from_options(opts2)
+        two_mode, two_seen, two_check = False, 0.0, 0.0
+        prev_wrist = None
+        builtin2 = BuiltinClassifier()
+        two = actions.TwoHands(self.log)
         builtin, custom = BuiltinClassifier(), CustomClassifier()
         stab, swipe = Stabilizer(), SwipeDetector()
         fx, fy = OneEuro(), OneEuro()
@@ -235,7 +249,20 @@ class Engine:
                     if run_detect:
                         last_detect = now
                         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        res = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+                        img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                        if two_mode:
+                            res = landmarker2.detect_for_video(img, ts)
+                            if len(res.hand_landmarks) >= 2:
+                                two_seen = now
+                            elif now - two_seen > 1.0:      # second hand gone: back to one
+                                two_mode = False
+                        else:
+                            res = landmarker.detect_for_video(img, ts)
+                            if res.hand_landmarks and now - two_check > 0.5:
+                                two_check = now
+                                res2 = landmarker2.detect_for_video(img, ts)
+                                if len(res2.hand_landmarks) >= 2:
+                                    two_mode, two_seen, res = True, now, res2
                         if res.hand_landmarks:
                             found = res
 
@@ -256,16 +283,34 @@ class Engine:
                     self.status["app"] = app if app in self.cfg.data["profiles"] else f"{app or '-'} (default)"
 
                     lm = anchor = None
-                    raw = None
+                    raw = raw2 = None
+                    pinch_pt = pinch_pt2 = None
                     steady = True
                     if found:
                         last_seen = now
-                        lm = [(p.x, p.y, p.z) for p in found.hand_landmarks[0]]
-                        hand = found.handedness[0][0].category_name if found.handedness else "Right"
+                        hands = [[(p.x, p.y, p.z) for p in h] for h in found.hand_landmarks]
+                        # The main hand is the one that was being followed: nearest to where
+                        # its wrist was. A second hand only adds the two-hand gestures.
+                        pi = 0
+                        if len(hands) > 1 and prev_wrist is not None:
+                            pi = min(range(len(hands)), key=lambda k: (hands[k][0][0] - prev_wrist[0]) ** 2
+                                     + (hands[k][0][1] - prev_wrist[1]) ** 2)
+                        lm = hands[pi]
+                        prev_wrist = lm[0]
+                        hand = found.handedness[pi][0].category_name if found.handedness else "Right"
                         anchor = palm_anchor(lm)
                         feat = features(lm, hand)
-                        wl = ([(p.x, p.y, p.z) for p in found.hand_world_landmarks[0]]
-                              if getattr(found, "hand_world_landmarks", None) else None)
+                        wlist = getattr(found, "hand_world_landmarks", None) or []
+                        wl = [(p.x, p.y, p.z) for p in wlist[pi]] if len(wlist) > pi else None
+                        pinch_pt = ((lm[4][0] + lm[8][0]) / 2, (lm[4][1] + lm[8][1]) / 2)
+                        if len(hands) > 1:
+                            o = 1 - pi
+                            lm2 = hands[o]
+                            wl2 = [(p.x, p.y, p.z) for p in wlist[o]] if len(wlist) > o else None
+                            raw2 = builtin2.classify(lm2, s["pinch_on"], s["pinch_off"], wl2)
+                            if hand_cut_off(lm2) and raw2 not in POINTER_LIKE:
+                                raw2 = None
+                            pinch_pt2 = ((lm2[4][0] + lm2[8][0]) / 2, (lm2[4][1] + lm2[8][1]) / 2)
                         braw = builtin.classify(lm, s["pinch_on"], s["pinch_off"], wl)
                         name, dist = (custom.classify(feat, s["custom_threshold"], active_custom)
                                       if active_custom else (None, None))
@@ -284,6 +329,7 @@ class Engine:
                     else:
                         feat = None
                         prev_palm = None
+                        prev_wrist = None
                     self._record_sample(feat, now, raw)
                     if found and prev_p_frame is not None:
                         prev_p = prev_p_frame
@@ -333,7 +379,10 @@ class Engine:
                     # No clicks while scrolling or just after: fingers going into or out of the
                     # two-finger pose pass close to the thumb and read as a pinch.
                     in_scroll = bool(dispatcher.active) and dispatcher.active["m"].get("action") == "scroll"
-                    click_ok = not self.paused and not in_scroll and now >= pointer_block_until - 0.1
+                    # two hands: pinch both to zoom, L with both for a screenshot
+                    two.update(now, raw, raw2, pinch_pt, pinch_pt2, not self.paused)
+                    click_ok = (not self.paused and not in_scroll and not two.busy
+                                and now >= pointer_block_until - 0.1)
                     fast.update(raw, mappings, anchor, now, s, glide, click_ok,
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
@@ -359,7 +408,8 @@ class Engine:
                         "b": [round(b, 2) for b in builtin.bends] if lm is not None else None,
                         "cur_t": round(now - cursor_t, 2), "sw": switcher.open,
                         "hold": round(now - switcher.hold[0], 2) if switcher.hold else None,
-                        "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g})
+                        "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g,
+                        "raw2": raw2, "zoom": two.zooming})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,
@@ -390,7 +440,7 @@ class Engine:
                     want_frames = want_frames + 1 if want else 0
                     in_grace = lm is not None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000
                     # (the app switcher also holds the cursor still: the hand is choosing an app)
-                    scrolling = switcher.open or (bool(dispatcher.active)
+                    scrolling = switcher.open or two.busy or (bool(dispatcher.active)
                                                   and dispatcher.active["m"].get("action") == "scroll")
                     if scrolling:
                         pointer_block_until = now + 0.5   # hand going to rest after scrolling
@@ -470,7 +520,9 @@ class Engine:
             dispatcher.end()
             switcher.close()
             grab.drop()
+            two.stop()
             landmarker.close()
+            landmarker2.close()
             cap.release()
             with self.frame_lock:
                 self.frame = None

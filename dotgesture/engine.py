@@ -3,7 +3,6 @@ import os
 import random
 import threading
 import time
-import urllib.request
 from collections import deque
 
 import cv2
@@ -73,13 +72,13 @@ class FrameGrabber:
 
 
 def ensure_model(log):
+    """The hand model ships with the app. Nothing is downloaded at run time: the app
+    makes no internet connections at all, and camera data never leaves this PC."""
     if os.path.exists(MODEL_PATH):
         return
-    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-    log("Downloading the hand model from Google (about 8 MB, one time)…")
-    tmp = MODEL_PATH + ".part"
-    urllib.request.urlretrieve(MODEL_URL, tmp)
-    os.replace(tmp, MODEL_PATH)
+    log(f"Hand model missing: {MODEL_PATH}. Reinstall DotGesture, or put hand_landmarker.task "
+        f"there yourself (from {MODEL_URL}).")
+    raise FileNotFoundError(MODEL_PATH)
 
 
 class Engine:

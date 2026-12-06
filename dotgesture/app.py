@@ -126,6 +126,11 @@ class App:
                 "--no-first-run", "--no-default-browser-check", "--window-size=1260,820",
                 "--disable-features=Translate,msEdgeSidebarV2,msEdgeShopping", "--disable-sync",
                 "--disable-extensions", "--disable-component-update", "--disable-background-networking",
+                # privacy: the window shows the camera, so no crash dumps (they can hold
+                # camera frames from memory), no usage reports, pings or safe-browsing lookups
+                "--disable-breakpad", "--disable-crash-reporter", "--metrics-recording-only",
+                "--no-pings", "--disable-domain-reliability", "--disable-client-side-phishing-detection",
+                "--no-service-autorun",
                 "--renderer-process-limit=1"])
             self.tracked = True
             self.window_seen = time.time()

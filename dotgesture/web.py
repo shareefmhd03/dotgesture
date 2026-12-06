@@ -247,8 +247,22 @@ class Server:
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                self._privacy_headers()
                 self.end_headers()
                 self.wfile.write(data)
+
+            def _privacy_headers(self):
+                # The window may only talk to this app on this PC: no outside scripts,
+                # images, fonts or requests can load, nothing can be sent elsewhere, other
+                # sites can't frame it, and the token in the address never goes out as a referrer.
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                 "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; "
+                                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
 
             def do_GET(self):
                 if not self._local_host():
@@ -301,6 +315,7 @@ class Server:
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
+                self._privacy_headers()
                 self.end_headers()
                 with srv.viewers_lock:
                     srv.viewers += 1

@@ -285,6 +285,7 @@ class Engine:
                     lm = anchor = None
                     raw = raw2 = None
                     pinch_pt = pinch_pt2 = None
+                    second_hand = False
                     steady = True
                     if found:
                         last_seen = now
@@ -304,6 +305,7 @@ class Engine:
                         wl = [(p.x, p.y, p.z) for p in wlist[pi]] if len(wlist) > pi else None
                         pinch_pt = ((lm[4][0] + lm[8][0]) / 2, (lm[4][1] + lm[8][1]) / 2)
                         if len(hands) > 1:
+                            second_hand = True
                             o = 1 - pi
                             lm2 = hands[o]
                             wl2 = [(p.x, p.y, p.z) for p in wlist[o]] if len(wlist) > o else None
@@ -383,7 +385,10 @@ class Engine:
                     two.update(now, raw, raw2, pinch_pt, pinch_pt2, not self.paused)
                     click_ok = (not self.paused and not in_scroll and not two.busy
                                 and now >= pointer_block_until - 0.1)
-                    fast.update(raw, mappings, anchor, now, s, glide, click_ok,
+                    # Second hand in view: a pinch waits a little longer before clicking, so
+                    # pinching both hands to zoom (one a moment after the other) isn't a click.
+                    fs = dict(s, click_frames=s.get("click_frames", 2) + 3) if second_hand else s
+                    fast.update(raw, mappings, anchor, now, fs, glide, click_ok,
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
 

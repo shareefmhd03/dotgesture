@@ -750,8 +750,8 @@ class TwoHands:
 
     - Both hands pinch, then move apart / together: zoom in / out (Ctrl + mouse wheel, which
       zooms photos, web pages and documents around the cursor).
-    - Both hands make an L (like framing a photo) and hold it: full screenshot (Win+PrtScn,
-      saved in the Pictures > Screenshots folder).
+    - Both hands make an L (like framing a photo) and hold it: Win+Shift+S, the snipping
+      tool, to pick the part of the screen to capture.
     While the second hand is in one of these poses the main hand's clicks and cursor are
     held off, so starting a zoom doesn't click or move things."""
 
@@ -813,9 +813,9 @@ class TwoHands:
             self.l_since = now
         elif (self.shot_ready and now - self.l_since >= self.SHOT_HOLD
               and now - self.last_shot >= self.SHOT_GAP):
-            pyautogui.hotkey("win", "printscreen")
+            pyautogui.hotkey("win", "shift", "s")
             self.shot_ready, self.last_shot = False, now
-            self.log("Two-hand L → screenshot saved (Pictures > Screenshots)")
+            self.log("Two-hand L → screenshot (Win+Shift+S)")
         self.busy = self.zooming or raw2 in ("pinch", "L")
 
     def stop(self):

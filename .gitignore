@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+run/
+dist/
+packaging/build/
+# personal settings and taught gestures (created on first run)
+config.json
+custom_gestures.json

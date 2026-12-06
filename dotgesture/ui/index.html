@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DotGesture</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <!-- ============================== sidebar ============================== -->
+  <aside class="side">
+    <div class="brand"><img src="icon.png" width="34" height="34" alt=""><h1>DotGesture<span class="dot">.</span></h1></div>
+    <nav>
+      <button class="nav on" data-view="live"><span class="ico">◉</span>Live</button>
+      <button class="nav" data-view="gestures"><span class="ico">☰</span>Gestures</button>
+      <button class="nav" data-view="teach"><span class="ico">✦</span>My gestures</button>
+      <button class="nav" data-view="settings"><span class="ico">⚙</span>Settings</button>
+      <button class="nav" data-view="activity"><span class="ico">≡</span>Activity</button>
+    </nav>
+    <div class="side-foot">
+      <div class="pill" id="statePill">Starting…</div>
+      <div class="row">
+        <button class="btn" id="camBtn">Start camera</button>
+        <button class="btn" id="pauseBtn">Pause</button>
+      </div>
+      <button class="btn ghost quit" id="quitBtn" title="Stops gesture control and closes this window">Quit DotGesture</button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- ============================== live ============================== -->
+    <section class="view on" id="view-live">
+      <header class="top"><div><h2>Live</h2><p class="sub">What the camera sees, and what DotGesture thinks you're doing.</p></div></header>
+      <div class="live-grid">
+        <div class="stage">
+          <img id="stream" alt="">
+          <div class="stage-empty" id="stageEmpty">
+            <p id="stageMsg">Camera is off</p>
+            <button class="btn primary" id="stageBtn">Turn camera on</button>
+          </div>
+          <div class="chips">
+            <span class="chip big" id="gestureChip">—</span>
+            <span class="chip" id="profileChip">All apps</span>
+            <span class="chip" id="speedChip"></span>
+          </div>
+          <div class="paused-veil" id="pausedVeil"><strong>Paused</strong><span>Hold the shaka 🤙 for 1.5 s or press Resume</span>
+            <button class="btn primary" id="veilResume">Resume</button></div>
+        </div>
+        <div class="col">
+          <div class="card">
+            <h3>Quick controls</h3>
+            <label class="switch-row"><span>Air mouse<small>Point to move the cursor</small></span><input type="checkbox" class="switch" data-setting="pointer_enabled"></label>
+            <label class="switch-row"><span>Show camera picture<small>Off saves a little battery; gestures still work</small></span><input type="checkbox" class="switch" data-setting="show_preview"></label>
+            <div class="slider">
+              <div class="slider-head"><span>Cursor speed</span><output data-out="sensitivity"></output></div>
+              <input type="range" min="0.5" max="8" step="0.1" data-setting="sensitivity">
+              <div class="slider-ends"><span>Slow</span><span>Fast</span></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Right now</h3>
+            <div class="cheat" id="cheat"></div>
+            <button class="btn ghost" data-goto="gestures">Change gestures →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== gestures ============================== -->
+    <section class="view" id="view-gestures">
+      <header class="top"><div><h2>Gestures</h2><p class="sub">What each hand gesture does. Click one to change it.</p></div>
+        <button class="btn primary" id="addMapping">+ Add</button></header>
+      <div class="tabs" id="profileTabs"></div>
+      <p class="hint" id="profileNote"></p>
+      <div class="list" id="mappingList"></div>
+    </section>
+
+    <!-- ============================== teach ============================== -->
+    <section class="view" id="view-teach">
+      <header class="top"><div><h2>My gestures</h2><p class="sub">Any hand shape you can hold still can become a gesture.</p></div></header>
+      <div class="card steps">
+        <div class="step"><span class="num">1</span><div><h4>Name it</h4>
+          <input type="text" id="teachName" placeholder="e.g. spock, gun, two_up" maxlength="30"></div></div>
+        <div class="step"><span class="num">2</span><div><h4>Show it to the camera</h4>
+          <div class="row"><button class="btn primary" id="recBtn">● Record</button><span class="hint" id="recMsg">2 s to get ready, then 3 s of recording. Tilt your hand slightly while it records.</span></div>
+          <div class="progress" id="recBar"><i></i></div>
+          <div class="mini-stage" id="teachStage"><img id="teachStream" alt=""></div></div></div>
+        <div class="step"><span class="num">3</span><div><h4>Choose what it does</h4>
+          <button class="btn" id="teachAction" disabled>Choose action…</button></div></div>
+      </div>
+      <h3 class="section">Your gestures</h3>
+      <div class="list" id="customList"></div>
+      <details class="card"><summary>Built-in gestures</summary><div class="ref" id="builtinRef"></div></details>
+    </section>
+
+    <!-- ============================== settings ============================== -->
+    <section class="view" id="view-settings">
+      <header class="top"><div><h2>Settings</h2><p class="sub">Changes apply instantly and save automatically.</p></div>
+        <button class="btn ghost" id="resetSettings">Restore defaults</button></header>
+      <div class="settings-grid">
+        <div class="card">
+          <h3>Cursor</h3>
+          <div class="slider"><div class="slider-head"><span>Speed</span><output data-out="sensitivity"></output></div>
+            <input type="range" min="0.5" max="8" step="0.1" data-setting="sensitivity">
+            <div class="slider-ends"><span>Slow</span><span>Fast</span></div></div>
+          <div class="slider"><div class="slider-head"><span>Steadiness</span><output data-out="steadiness"></output></div>
+            <input type="range" min="0" max="10" step="0.5" data-virtual="steadiness">
+            <div class="slider-ends"><span>Snappy</span><span>Steady</span></div></div>
+          <div class="slider"><div class="slider-head"><span>Flick boost</span><output data-out="acceleration"></output></div>
+            <input type="range" min="0" max="5" step="0.1" data-setting="acceleration">
+            <div class="slider-ends"><span>Even</span><span>Quick flicks go far</span></div></div>
+        </div>
+        <div class="card">
+          <h3>Clicking</h3>
+          <div class="slider"><div class="slider-head"><span>Pinch sensitivity</span><output data-out="pinch_on"></output></div>
+            <input type="range" min="0.18" max="0.40" step="0.01" data-virtual="pinch">
+            <div class="slider-ends"><span>Firm pinch</span><span>Light touch</span></div></div>
+          <p class="hint">Clicks happening by accident? Move it toward “Firm pinch”.</p>
+        </div>
+        <div class="card">
+          <h3>Gestures</h3>
+          <div class="field"><span>Response</span>
+            <div class="seg" id="responseSeg">
+              <button data-frames="2">Fast</button><button data-frames="4">Balanced</button><button data-frames="6">Careful</button>
+            </div><p class="hint">Fast reacts sooner. Careful ignores more accidental shapes.</p></div>
+          <div class="slider"><div class="slider-head"><span>Hold time</span><output data-out="hold_ms"></output></div>
+            <input type="range" min="300" max="2000" step="100" data-setting="hold_ms">
+            <div class="slider-ends"><span>0.3 s</span><span>2 s</span></div></div>
+          <div class="slider"><div class="slider-head"><span>Swipe length</span><output data-out="swipe_distance"></output></div>
+            <input type="range" min="0.10" max="0.35" step="0.01" data-setting="swipe_distance">
+            <div class="slider-ends"><span>Short</span><span>Long</span></div></div>
+        </div>
+        <div class="card">
+          <h3>General</h3>
+          <label class="switch-row"><span>Turn the camera on at start</span><input type="checkbox" class="switch" data-setting="auto_start"></label>
+          <label class="switch-row"><span>Show camera picture</span><input type="checkbox" class="switch" data-setting="show_preview"></label>
+          <label class="switch-row"><span>Air mouse</span><input type="checkbox" class="switch" data-setting="pointer_enabled"></label>
+        </div>
+      </div>
+      <details class="card adv"><summary>Advanced</summary><div class="adv-grid" id="advGrid"></div></details>
+    </section>
+
+    <!-- ============================== activity ============================== -->
+    <section class="view" id="view-activity">
+      <header class="top"><div><h2>Activity</h2><p class="sub">Everything DotGesture did, newest first.</p></div></header>
+      <pre class="log" id="log"></pre>
+    </section>
+  </main>
+</div>
+
+<!-- ============================== mapping editor ============================== -->
+<dialog id="editor">
+  <form method="dialog" class="modal">
+    <h3 id="edTitle">Gesture action</h3>
+    <div class="field"><span>When I make this gesture</span><select id="edGesture"></select><p class="hint" id="edGestureHelp"></p></div>
+    <div class="field"><span>Do this</span><div class="tiles" id="edActions"></div></div>
+    <div id="edDetail"></div>
+    <div class="field" id="edWhenField"><span>When</span>
+      <div class="seg" id="edWhen"><button type="button" data-t="tap">Once</button><button type="button" data-t="hold">After holding</button><button type="button" data-t="repeat">Repeat while held</button></div>
+      <div class="row" id="edHoldRow"><input type="number" id="edHold" min="0.2" max="5" step="0.1"> <span class="hint">seconds of holding (avoids accidents)</span></div>
+      <p class="hint" id="edContNote">This action lasts as long as you hold the gesture.</p>
+    </div>
+    <p class="error" id="edError"></p>
+    <div class="modal-foot">
+      <button type="button" class="btn ghost danger" id="edDelete">Remove</button>
+      <span class="grow"></span>
+      <button type="button" class="btn ghost" id="edTry">Try it</button>
+      <button type="button" class="btn" id="edCancel">Cancel</button>
+      <button type="button" class="btn primary" id="edSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============================== app picker ============================== -->
+<dialog id="picker">
+  <div class="modal picker">
+    <h3>Pick an app</h3>
+    <input type="search" id="pickQ" placeholder="Search your apps…" autocomplete="off">
+    <div class="pick-list" id="pickList"><p class="hint">Loading your apps…</p></div>
+    <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" id="pickCancel">Cancel</button></div>
+  </div>
+</dialog>
+
+<!-- ============================== new app set ============================== -->
+<dialog id="newSet">
+  <form method="dialog" class="modal small">
+    <h3>Gestures for one app</h3>
+    <p class="hint">Change a few gestures inside one program, e.g. swipes switch tabs in your browser but slides in PowerPoint.</p>
+    <div class="field"><span>Program</span><select id="setApp"></select>
+      <input type="text" id="setName" placeholder="or type its file name, e.g. vlc.exe"></div>
+    <p class="error" id="setError"></p>
+    <div class="modal-foot"><span class="grow"></span><button type="button" class="btn" id="setCancel">Cancel</button><button type="button" class="btn primary" id="setSave">Create</button></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

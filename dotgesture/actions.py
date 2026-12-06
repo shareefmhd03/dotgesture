@@ -1,0 +1,585 @@
+"""Turns gesture events into keyboard/mouse/app actions on Windows."""
+import ctypes
+import math
+import time
+import os
+from ctypes import wintypes
+
+import pyautogui
+
+pyautogui.FAILSAFE = False  # the cursor may legitimately touch screen corners
+pyautogui.PAUSE = 0
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+MEDIA_KEYS = ["volumeup", "volumedown", "volumemute", "playpause", "nexttrack", "prevtrack", "stop"]
+HOTKEY_PRESETS = [
+    "volumeup", "volumedown", "volumemute", "playpause", "nexttrack", "prevtrack",
+    "alt+left", "alt+right", "ctrl+tab", "ctrl+shift+tab", "ctrl+w", "ctrl+t",
+    "ctrl+c", "ctrl+v", "ctrl+z", "alt+tab", "alt+f4", "win+tab", "win+d",
+    "win+shift+s", "win+ctrl+left", "win+ctrl+right", "f5", "f11", "space", "esc",
+    "left", "right", "up", "down", "pageup", "pagedown", "enter",
+]
+MOUSE_PRESETS = ["left:click", "left:click_drag", "left:double", "left:drag",
+                 "right:click", "middle:click"]
+
+
+# ---- Unicode typing via SendInput -------------------------------------------------
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+ULONG_PTR = ctypes.c_size_t
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+def type_text(text):
+    inputs = []
+    for ch in text.replace("\r\n", "\n"):
+        if ch == "\n":
+            pyautogui.press("enter")
+            continue
+        code = ord(ch)
+        units = [code] if code <= 0xFFFF else [
+            0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)]
+        for u in units:
+            for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+                inputs.append(INPUT(INPUT_KEYBOARD, _INPUTUNION(ki=KEYBDINPUT(0, u, flags, 0, 0))))
+    if inputs:
+        arr = (INPUT * len(inputs))(*inputs)
+        user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+
+def move_cursor(x, y):
+    user32.SetCursorPos(int(x), int(y))
+
+
+def cursor_pos():
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+class CursorGlide:
+    """Moves the real cursor toward a target at ~120 Hz, so it glides smoothly between
+    camera frames (the camera only gives 15-30 updates a second). Sleeps when idle."""
+
+    def __init__(self):
+        import threading
+        from collections import deque
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.active = False
+        self.frozen = False
+        self.cur = self.target = None
+        self.last_set = None
+        self.hist = deque(maxlen=90)  # (time, x, y) of recent targets, for click rollback
+        self.wheel_pending = 0.0
+        self.held = [0.0, 0.0]
+        self.sw, self.sh = screen_size()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def begin(self):
+        import time
+        with self.lock:
+            if not self.active:
+                x, y = cursor_pos()
+                self.cur = [float(x), float(y)]
+                self.target = [float(x), float(y)]
+                self.last_set = (x, y)
+                self.hist.clear()
+                self.hist.append((time.perf_counter(), float(x), float(y)))
+                self.active = True
+        self.wake.set()
+
+    def end(self):
+        with self.lock:
+            self.active = False
+
+    def _clamp(self):
+        import time
+        self.target[0] = min(max(self.target[0], 0), self.sw - 1)
+        self.target[1] = min(max(self.target[1], 0), self.sh - 1)
+        self.hist.append((time.perf_counter(), self.target[0], self.target[1]))
+
+    def nudge(self, dx, dy):
+        with self.lock:
+            if self.active and self.frozen:
+                self.held[0] += dx      # kept in case a drag starts (see unfreeze)
+                self.held[1] += dy
+            elif self.active:
+                self.target[0] += dx
+                self.target[1] += dy
+                self._clamp()
+
+    def set_target(self, x, y):
+        with self.lock:
+            if self.active and not self.frozen:
+                self.target = [x, y]
+                self._clamp()
+
+    def freeze(self):
+        with self.lock:
+            self.frozen = True
+            self.held = [0.0, 0.0]
+
+    def unfreeze(self, apply=False):
+        """apply: also make the movement that happened while frozen (a drag starting:
+        the hand moved off the click spot), so the drag follows the hand from the start."""
+        with self.lock:
+            self.frozen = False
+            if apply and self.active and (self.held[0] or self.held[1]):
+                self.target[0] += self.held[0]
+                self.target[1] += self.held[1]
+                self._clamp()
+            self.held = [0.0, 0.0]
+
+    def rollback(self, seconds):
+        """Jump the cursor back to where it was `seconds` ago and stop there.
+
+        Closing thumb and finger shifts the whole hand a little, so by the time a pinch
+        is recognised the cursor has drifted off what you were pointing at. Clicks are
+        made at the position from just before the pinch began."""
+        import time
+        with self.lock:
+            if not self.active or not self.hist:
+                return
+            t = time.perf_counter() - seconds
+            pos = self.hist[0]
+            for h in self.hist:
+                if h[0] <= t:
+                    pos = h
+                else:
+                    break
+            self.target = [pos[1], pos[2]]
+            self.cur = list(self.target)
+            p = (round(pos[1]), round(pos[2]))
+            user32.SetCursorPos(*p)
+            self.last_set = p
+
+    def snap(self, x, y):
+        """Put the cursor exactly here (e.g. on the spot of the first click of a double-click)."""
+        with self.lock:
+            p = (round(x), round(y))
+            if self.active:
+                self.target = [float(p[0]), float(p[1])]
+                self.cur = list(self.target)
+            user32.SetCursorPos(*p)
+            self.last_set = p
+
+    def wheel(self, units):
+        """Queue mouse-wheel movement (120 = one notch); sent smoothly at 120 Hz."""
+        with self.lock:
+            self.wheel_pending += units
+        self.wake.set()
+
+    def _send_wheel(self):
+        step = self.wheel_pending * 0.3
+        if abs(step) < 1:
+            step = self.wheel_pending if abs(self.wheel_pending) < 1 else (1 if step > 0 else -1)
+        step = int(step)
+        if step:
+            self.wheel_pending -= step
+            send_wheel(step)
+        elif abs(self.wheel_pending) < 1:
+            self.wheel_pending = 0.0
+
+    def _loop(self):
+        import time
+        from . import boost
+        boost.boost_thread(boost.THREAD_PRIORITY_HIGHEST)  # smooth cursor even when other apps are busy
+        while True:
+            if not self.active and abs(self.wheel_pending) < 1:
+                self.wake.wait()
+                self.wake.clear()
+                continue
+            with self.lock:
+                if abs(self.wheel_pending) >= 1:
+                    self._send_wheel()
+                if self.active:
+                    # Someone moved the real mouse: follow it instead of fighting it.
+                    real = cursor_pos()
+                    if self.last_set and abs(real[0] - self.last_set[0]) + abs(real[1] - self.last_set[1]) > 4:
+                        self.cur = [float(real[0]), float(real[1])]
+                        self.target = list(self.cur)
+                    self.cur[0] += (self.target[0] - self.cur[0]) * 0.6
+                    self.cur[1] += (self.target[1] - self.cur[1]) * 0.6
+                    pos = (round(self.cur[0]), round(self.cur[1]))
+                    if pos != self.last_set:
+                        user32.SetCursorPos(*pos)
+                        self.last_set = pos
+            time.sleep(1 / 120)
+
+
+MOUSEEVENTF_WHEEL = 0x0800
+
+
+def send_wheel(delta):
+    inp = INPUT(type=0)
+    inp.u.mi = MOUSEINPUT(0, 0, ctypes.c_ulong(delta & 0xFFFFFFFF).value, MOUSEEVENTF_WHEEL, 0, 0)
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def double_click_time():
+    try:
+        return user32.GetDoubleClickTime() / 1000
+    except Exception:
+        return 0.5
+
+
+def screen_size():
+    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def foreground_app():
+    """(pid, exe name lowercase) of the foreground window."""
+    import psutil
+    hwnd = user32.GetForegroundWindow()
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    try:
+        return pid.value, psutil.Process(pid.value).name().lower()
+    except Exception:
+        return pid.value, None
+
+
+class FastMouse:
+    """Mouse buttons on gestures, without the usual gesture delay.
+
+    Other gestures wait several steady frames before they count; a click can't afford
+    that. A pinch presses the button after `click_frames` frames (default 2) and lets go
+    the moment the pinch opens: a real mouse-down / mouse-up, so a quick pinch is a click
+    and pinch-move-release is a drag. While pinched the cursor is frozen at the
+    rolled-back position until the hand clearly moves or the pinch is held, so a click
+    never turns into a tiny accidental drag."""
+
+    def __init__(self, log):
+        self.log = log
+        self.g = None          # gesture currently holding a button
+        self.cand, self.on, self.off = None, 0, 0
+        self.down = self.frozen = False
+        self.button = self.mode = None
+        self.t = 0.0
+        self.anchor0 = None
+        self.last_click = None   # (time, gesture, x, y, anchor) for double-clicks
+        from collections import deque
+        self.p_hist = deque(maxlen=20)   # (time, pinch distance)
+        self.settle = None       # (until, anchor): cursor held still just after a click
+
+    def release(self, glide, now=None, anchor=None):
+        if self.g is None:
+            return
+        if self.down:
+            pyautogui.mouseUp(button=self.button)
+            self.log(f"{self.g} → {self.button} click" if self.frozen else f"{self.g} → drop")
+        if self.frozen and now is not None:
+            # A plain click: opening the fingers jiggles the hand, so keep the cursor where
+            # it clicked a moment longer (a second tap then lands on the same spot).
+            self.settle = (now + 0.3, anchor)
+        else:
+            glide.unfreeze()
+        self.g, self.down, self.frozen = None, False, False
+        self.cand, self.on, self.off = None, 0, 0
+
+    def _closing_since(self, now):
+        """When the fingers started closing for this pinch (pinch distance falling frame
+        after frame), up to 0.45 s back. Clicks go where the cursor was at that moment:
+        closing the fingers nudges the hand, however long it takes."""
+        h = self.p_hist
+        if len(h) < 2:
+            return now
+        i, flat = len(h) - 1, 0
+        while i > 0 and now - h[i - 1][0] <= 0.45:
+            if h[i - 1][1] >= h[i][1] + 0.01:
+                flat = 0
+            elif flat == 0:
+                flat = 1            # one wobbly frame is fine
+            else:
+                break
+            i -= 1
+        return h[i][0]
+
+    def update(self, raw, mappings, anchor, now, s, glide, allowed, p_idx=None):
+        if p_idx is not None:
+            self.p_hist.append((now, p_idx))
+        if self.settle and self.g is None:
+            until, a0 = self.settle
+            moved = anchor and a0 and math.hypot(anchor[0] - a0[0], anchor[1] - a0[1]) > s["drag_start"]
+            if now >= until or moved or not allowed:
+                self.settle = None
+                glide.unfreeze(apply=bool(moved))   # moving on to the next target: keep that
+        if self.g is not None:
+            if not allowed:
+                self.release(glide)
+                return
+            if raw == self.g:
+                self.off = 0
+            else:
+                self.off += 1
+                # a drag (e.g. selecting text) survives a one-frame dropout; a click lets go at once
+                if self.off >= (1 if self.frozen else 2):
+                    self.release(glide, now, anchor)
+                    return
+            if self.frozen and self.down:
+                moved = anchor and self.anchor0 and \
+                    math.hypot(anchor[0] - self.anchor0[0], anchor[1] - self.anchor0[1]) > s["drag_start"]
+                if moved or now - self.t >= s["drag_hold_ms"] / 1000:
+                    glide.unfreeze(apply=moved)
+                    self.frozen = False
+                    self.log(f"{self.g} → drag")
+            return
+        m = mappings.get(raw) if (raw and allowed) else None
+        if not m or m.get("action") != "mouse":
+            self.cand, self.on = None, 0
+            return
+        if raw == self.cand:
+            self.on += 1
+        else:
+            self.cand, self.on = raw, 1
+        lc = self.last_click
+        second = lc is not None and lc[1] == raw and now - lc[0] < double_click_time()
+        needed = s.get("click_frames", 2)
+        if second:
+            needed = 1                      # second tap of a double-click: no waiting
+        elif raw == "pinch_middle":
+            needed += 2                     # right-click opens menus: be sure first
+        if self.on < needed:
+            return
+        self.button, self.mode = _parse_mouse(m.get("value"))
+        cx, cy = cursor_pos()
+        # same spot only if the hand itself stayed put between the taps
+        hand_still = anchor and lc and lc[4] and math.hypot(anchor[0] - lc[4][0], anchor[1] - lc[4][1]) < 0.012
+        if second and hand_still and math.hypot(cx - lc[2], cy - lc[3]) < 30:
+            glide.snap(lc[2], lc[3])        # exactly where the first click was
+        else:
+            began = self._closing_since(now)
+            back = max(s.get("click_rollback_ms", 150) / 1000, time.perf_counter() - began + 0.02)
+            glide.rollback(min(back, 0.5))
+        self.settle = None
+        glide.freeze()
+        x, y = cursor_pos()
+        self.last_click = (now, raw, x, y, anchor)
+        self.g, self.t, self.anchor0, self.off = raw, now, anchor, 0
+        self.frozen = True
+        if self.mode in ("click", "double"):
+            (pyautogui.doubleClick if self.mode == "double" else pyautogui.click)(button=self.button)
+            self.log(f"{raw} → {self.button} {self.mode}")
+            self.down = False
+        else:  # drag / click_drag: real press now, release when the pinch opens
+            pyautogui.mouseDown(button=self.button)
+            self.down = True
+
+
+_glide = None
+
+
+def get_glide():
+    """One glide thread for the whole app, reused across camera restarts."""
+    global _glide
+    if _glide is None:
+        _glide = CursorGlide()
+    return _glide
+
+
+def _keys(value):
+    return [k.strip().lower() for k in value.split("+") if k.strip()]
+
+
+def _parse_mouse(value):
+    button, _, mode = (value or "left:click").partition(":")
+    return (button or "left"), (mode or "click")
+
+
+class Dispatcher:
+    """Runs one mapping per active gesture through tap / hold / repeat / continuous lifecycles."""
+
+    def __init__(self, cfg, log, on_pause):
+        import queue
+        import threading
+        self.cfg = cfg
+        self.log = log
+        self.on_pause = on_pause
+        self.active = None  # dict describing the running gesture
+        # Key presses, typing and launching apps run on a worker thread, so a slow
+        # action (an app taking a while to open) never stalls the camera loop.
+        self.q = queue.Queue()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _worker(self):
+        while True:
+            m = self.q.get()
+            try:
+                self._do(m)
+            finally:
+                self.q.task_done()
+
+    def flush(self):
+        """Wait until queued actions have run (used by tests)."""
+        self.q.join()
+
+    # one-shot actions --------------------------------------------------------------
+    def run_once(self, m):
+        if m.get("action") == "pause":
+            self._do(m)  # instant, and must not wait behind other actions
+            return
+        if self.q.qsize() >= 3:
+            return  # a burst of gestures: drop extras rather than replay them late
+        self.q.put(m)
+
+    def _do(self, m):
+        a, v = m.get("action"), m.get("value", "")
+        try:
+            if a == "hotkey" and v:
+                keys = _keys(v)
+                pyautogui.hotkey(*keys) if len(keys) > 1 else pyautogui.press(keys[0])
+            elif a == "mouse":
+                button, mode = _parse_mouse(v)
+                if mode == "double":
+                    pyautogui.doubleClick(button=button)
+                else:
+                    pyautogui.click(button=button)
+            elif a == "type" and v:
+                type_text(v)
+            elif a == "launch" and v:
+                os.startfile(v)
+            elif a == "pause":
+                self.on_pause()
+            else:
+                return
+            self.log(f"{m['gesture']} → {a} {v}".rstrip())
+        except Exception as e:  # never let a bad mapping kill the camera loop
+            self.log(f"{m['gesture']}: failed ({e})")
+
+    def _continuous(self, m):
+        a = m.get("action")
+        if a in ("scroll", "key_hold"):
+            return True
+        if a == "mouse":
+            return _parse_mouse(m.get("value"))[1] in ("drag", "click_drag")
+        return False
+
+    # lifecycle ---------------------------------------------------------------------
+    def start(self, m, t, anchor):
+        self.end(t)
+        s = self.cfg.settings
+        st = {"m": m, "t0": t, "fired": False, "down": False,
+              "anchor": anchor, "acc": 0.0, "last": t,
+              "next": t + max(0.4, s["repeat_ms"] / 1000)}
+        self.active = st
+        a = m.get("action")
+        if a == "key_hold":
+            for k in _keys(m.get("value", "")):
+                pyautogui.keyDown(k)
+            st["down"] = True
+            self.log(f"{m['gesture']} → holding {m.get('value')}")
+        elif a == "mouse" and _parse_mouse(m.get("value"))[1] == "drag":
+            pyautogui.mouseDown(button=_parse_mouse(m.get("value"))[0])
+            st["down"] = True
+        elif a == "scroll":
+            self.log(f"{m['gesture']} → scroll mode")
+        elif not self._continuous(m) and m.get("trigger", "tap") in ("tap", "repeat"):
+            st["fired"] = True
+            self.run_once(m)
+
+    def update(self, t, anchor):
+        st = self.active
+        if not st:
+            return
+        m, s = st["m"], self.cfg.settings
+        a, trig = m.get("action"), m.get("trigger", "tap")
+        held = t - st["t0"]
+        if a == "scroll" and anchor and st["anchor"]:
+            self._scroll(st, t, anchor, s)
+        elif a == "mouse" and _parse_mouse(m.get("value"))[1] == "click_drag":
+            if not st["down"] and held * 1000 >= s["drag_hold_ms"]:
+                pyautogui.mouseDown(button=_parse_mouse(m.get("value"))[0])
+                st["down"] = True
+                self.log(f"{m['gesture']} → drag")
+        elif not self._continuous(m):
+            if trig == "hold" and not st["fired"] and held * 1000 >= m.get("hold_ms", s["hold_ms"]):
+                st["fired"] = True
+                self.run_once(m)
+            elif trig == "repeat" and t >= st["next"]:
+                st["next"] = t + s["repeat_ms"] / 1000
+                self.run_once(m)
+        st["last"] = t
+
+    SCROLL_REST_R = 0.008   # hand moves smaller than this (frame heights) don't scroll
+    SCROLL_EDGE = 0.15      # this far from where scrolling began: keep scrolling
+    SCROLL_DELAY = 0.15     # s scroll output is held back (see hold_scroll)
+
+    def _scroll(self, st, t, anchor, s):
+        """Hand up/down scrolls like two fingers on a touchpad: the page follows the hand
+        (hand up = scroll up), faster moves go further. Holding the hand well above or below
+        where you started keeps scrolling, for long pages."""
+        y, dt = anchor[1], max(t - st["last"], 1e-3)
+        prev = st.get("prev", y)
+        st["prev"] = y
+        units = 0.0
+        if not st.get("moving"):
+            rest = st.setdefault("rest", y)
+            if abs(y - rest) > self.SCROLL_REST_R:
+                st["moving"], st["hold"], st["hold_t"] = True, y, t
+                prev = rest + (self.SCROLL_REST_R if y > rest else -self.SCROLL_REST_R)
+        elif abs(y - st["hold"]) > self.SCROLL_REST_R:
+            st["hold"], st["hold_t"] = y, t
+        elif t - st["hold_t"] > 0.25:
+            st["moving"], st["rest"] = False, st["hold"]
+        if st.get("moving"):
+            d = prev - y
+            v = abs(d) / dt
+            units += d * s["scroll_speed"] * 400 * (1 + min(v / 0.5, 2.0))
+        off = st["anchor"][1] - y
+        if abs(off) > self.SCROLL_EDGE:
+            units += (1 if off > 0 else -1) * s["scroll_speed"] * 120 * dt * min((abs(off) - self.SCROLL_EDGE) / 0.1, 2.0)
+        q = st.setdefault("queue", [])
+        if units:
+            q.append((t, units))
+        # Sent a moment late, so the motion of a hand leaving the pose (to rest) can be
+        # thrown away before it scrolls (see hold_scroll).
+        while q and t - q[0][0] >= self.SCROLL_DELAY:
+            get_glide().wheel(q.pop(0)[1])
+
+    def hold_scroll(self):
+        """The scroll pose just broke (hand leaving, e.g. going down to rest): drop the
+        movement not yet sent and start afresh if the pose comes back."""
+        st = self.active
+        if st and st["m"].get("action") == "scroll":
+            st["queue"] = []
+            st.pop("prev", None)
+            st.pop("rest", None)
+            st["moving"] = False
+
+    def end(self, t=None):
+        st, self.active = self.active, None
+        if not st:
+            return
+        m = st["m"]
+        a = m.get("action")
+        if a == "key_hold" and st["down"]:
+            for k in reversed(_keys(m.get("value", ""))):
+                pyautogui.keyUp(k)
+        elif a == "mouse":
+            button, mode = _parse_mouse(m.get("value"))
+            if st["down"]:
+                pyautogui.mouseUp(button=button)
+                self.log(f"{m['gesture']} → drop")
+            elif mode == "click_drag":
+                pyautogui.click(button=button)
+                self.log(f"{m['gesture']} → {button} click")

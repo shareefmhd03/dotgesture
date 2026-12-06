@@ -1,0 +1,250 @@
+"""DotGesture: runs the gesture engine, serves its window and talks to the DotDeck card.
+
+The window is a local web page (dotgesture/ui) shown in a chromeless Microsoft Edge app window.
+A hidden Tk root stays for the always-on-top "paused" badge and a light timer loop that handles
+commands from DotDeck and publishes status for it.
+"""
+import ctypes
+import os
+import subprocess
+import sys
+import time
+import tkinter as tk
+import webbrowser
+from ctypes import wintypes
+
+try:  # real pixel coordinates on scaled displays
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    pass
+
+import psutil
+
+from . import control, web
+from .config import APP_DIR, Config
+from .engine import Engine
+
+TITLE = "DotGesture"
+EDGE_PATHS = [
+    os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+    os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+    os.path.expandvars(r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe"),
+]
+EDGE_PROFILE = os.path.join(APP_DIR, "run", "edge-profile")
+BADGE_BG, BADGE_RED, BADGE_FG = "#1A0B0C", "#FF6B72", "#F5F5F7"
+
+user32 = ctypes.windll.user32
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.IsIconic.argtypes = [wintypes.HWND]
+WM_CLOSE, SW_RESTORE, SW_MINIMIZE = 0x0010, 9, 6
+
+
+def find_window():
+    """The DotGesture Edge app window, or None."""
+    found = []
+
+    def cb(hwnd, _):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(hwnd, buf, 64)
+        if buf.value != TITLE:
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        try:
+            if psutil.Process(pid.value).name().lower() == "msedge.exe":
+                found.append(hwnd)
+                return False
+        except psutil.Error:
+            pass
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found[0] if found else None
+
+
+def bring_forward(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    # Windows only lets the app that last got input take the foreground; a tap of Alt
+    # counts as that, so the window really comes to the front instead of just flashing.
+    user32.keybd_event(0x12, 0, 0, 0)
+    user32.keybd_event(0x12, 0, 2, 0)
+    user32.SetForegroundWindow(hwnd)
+
+
+class App:
+    def __init__(self, hidden=False):
+        self.cfg = Config()
+        self.engine = Engine(self.cfg)
+        self.standalone = not hidden   # opened by the user: quitting the window quits DotGesture
+        self.root = tk.Tk()
+        self.root.title(TITLE + " engine")
+        self.root.withdraw()
+        self.server = web.Server(self.cfg, self.engine, on_quit=lambda: self.root.after(0, self.close))
+        self.edge = None               # Popen of the window, when we started it
+        self.tracked = False           # True once we know the window can be watched
+        self.window_seen = 0.0         # last time the window was open
+        self.window_open = False
+        self._was_paused = False
+        self._last_cmd = self._last_pub = self._last_win = 0.0
+        self._closing = False
+        self._build_badge()
+        if self.cfg.settings.get("auto_start", True):
+            self.engine.start()
+        self.engine.log(f"Window address: http://127.0.0.1:{self.server.port}/")
+        if not hidden:
+            self.open_window()
+        self.root.after(100, self.tick)
+
+    # ---- the window ------------------------------------------------------------------
+    def open_window(self):
+        hwnd = find_window()
+        if hwnd:
+            bring_forward(hwnd)
+            return
+        edge = next((p for p in EDGE_PATHS if os.path.isfile(p)), None)
+        if edge:
+            os.makedirs(EDGE_PROFILE, exist_ok=True)
+            self.edge = subprocess.Popen([
+                edge, f"--app={self.server.url}", f"--user-data-dir={EDGE_PROFILE}",
+                "--no-first-run", "--no-default-browser-check", "--window-size=1260,820",
+                "--disable-features=Translate,msEdgeSidebarV2,msEdgeShopping", "--disable-sync",
+                "--disable-extensions", "--disable-component-update", "--disable-background-networking",
+                "--renderer-process-limit=1"])
+            self.tracked = True
+            self.window_seen = time.time()
+        else:  # no Edge: use the default browser (closing that tab can't be noticed)
+            webbrowser.open(self.server.url)
+            self.tracked = False
+
+    def close_window(self):
+        hwnd = find_window()
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+
+    def _check_window(self):
+        alive = bool(find_window()) or (self.edge is not None and self.edge.poll() is None)
+        if alive:
+            self.window_seen = time.time()
+        self.window_open = alive
+        # Standalone: closing the window quits DotGesture (after a grace period, so Edge
+        # handing the window over to an already-running copy isn't mistaken for a close).
+        if self.standalone and self.tracked and not alive and time.time() - self.window_seen > 4:
+            self.engine.log("Window closed: quitting")
+            self.close()
+
+    # ---- pause badge -------------------------------------------------------------------
+    def _build_badge(self):
+        """Small always-on-top badge so a paused DotGesture never looks frozen."""
+        b = tk.Toplevel(self.root, bg=BADGE_BG, highlightthickness=1, highlightbackground="#5A1A1E")
+        b.overrideredirect(True)
+        b.attributes("-topmost", True)
+        b.attributes("-alpha", 0.95)
+        tk.Label(b, text="⏸  Gestures paused", bg=BADGE_BG, fg=BADGE_RED, font=("Segoe UI Semibold", 11),
+                 padx=16, pady=8).pack(anchor="w")
+        tk.Label(b, text="Hold the shaka 🤙 for 1.5 s, or click here to resume", bg=BADGE_BG, fg=BADGE_FG,
+                 font=("Segoe UI", 9), padx=16).pack(anchor="w", pady=(0, 10))
+        for w in [b] + b.winfo_children():
+            w.bind("<Button-1>", lambda e: self.engine.paused and self.engine.toggle_pause())
+        b.withdraw()
+        self.badge = b
+
+    def _show_badge(self, on):
+        if on:
+            self.badge.update_idletasks()
+            w, h = self.badge.winfo_reqwidth(), self.badge.winfo_reqheight()
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            self.badge.geometry(f"+{sw - w - 24}+{sh - h - 70}")
+            self.badge.deiconify()
+        else:
+            self.badge.withdraw()
+
+    # ---- DotDeck channel ---------------------------------------------------------------
+    def _handle_command(self, word):
+        e = self.engine
+        if word == "show":
+            self.open_window()
+        elif word == "hide":
+            self.standalone = False  # the dashboard is in charge now: keep running without a window
+            self.close_window()
+        elif word in ("pause", "resume", "toggle_pause"):
+            if word == "toggle_pause" or (word == "pause") != e.paused:
+                e.toggle_pause()
+        elif word == "camera_toggle":
+            e.stop() if e.running else e.start()
+        elif word == "camera_on" and not e.running:
+            e.start()
+        elif word == "camera_off" and e.running:
+            e.stop()
+        elif word == "quit":
+            self.close()
+            return
+        if word:
+            e.log(f"Command from dashboard: {word}")
+
+    def _publish(self):
+        e, st = self.engine, self.engine.status
+        control.write_status({
+            "pid": os.getpid(), "time": time.time(), "camera": e.running, "paused": e.paused,
+            "gesture": st["gesture"], "hand": st["hand"], "app": st["app"], "fps": round(st["fps"], 1),
+            "error": e.error, "window": self.window_open, "port": self.server.port,
+            "log_count": e.log_count, "logs": list(e.logs)[-20:],
+        })
+
+    def tick(self):
+        if self._closing:
+            return
+        t = time.time()
+        if t - self._last_cmd >= 0.25:
+            self._last_cmd = t
+            word = control.take_command()
+            if word:
+                self._handle_command(word)
+                if self._closing:
+                    return
+        if t - self._last_win >= 1:
+            self._last_win = t
+            self._check_window()
+            if self._closing:
+                return
+        if t - self._last_pub >= 1:
+            self._last_pub = t
+            self._publish()
+        if self.engine.paused != self._was_paused:
+            self._was_paused = self.engine.paused
+            self._show_badge(self._was_paused)
+        self.root.after(150, self.tick)
+
+    def close(self):
+        if self._closing:
+            return
+        self._closing = True
+        self.close_window()
+        self.engine.stop()
+        try:
+            self.server.stop()
+        except Exception:
+            pass
+        control.write_status({"pid": os.getpid(), "time": time.time(), "exited": True})
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    hidden = "--hidden" in sys.argv
+    if control.running_instance():  # already open (e.g. from DotDeck): bring it forward instead
+        if not hidden:
+            control.send_command("show")
+        return
+    App(hidden=hidden).run()

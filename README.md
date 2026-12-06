@@ -1,0 +1,68 @@
+# DotGesture
+
+Control your Windows laptop with hand gestures through the webcam. Teach it your own gestures, map any gesture to any action, and give each app its own profile. Everything runs locally: no video is saved or sent anywhere.
+
+See [REVIEW.md](REVIEW.md) for the market review and why it's designed this way.
+
+## Run
+
+Either way works, and they don't conflict. Opening it a second time just brings the open window forward.
+
+- **From the DotDeck dashboard:** open DotDeck and press **Start** on the **Gesture control** card. The card shows whether the camera is watching, the current gesture and which app profile is active. Its buttons are Show window, Hide window, Pause / resume gestures and Camera on / off. **Stop** closes DotGesture and releases the camera. Turn on "Start automatically with DotDeck" to have it ready at sign-in, and "Start without opening the window" to run it in the background.
+- **On its own:** double-click **DotGesture.bat**.
+
+The window is a clean, dark panel shown in a Microsoft Edge app window (no tabs or address bar). It is served by DotGesture itself on `127.0.0.1` with a random key, so other web pages can't control it. Closing the window quits DotGesture when you opened it yourself; when DotDeck started it, DotGesture keeps running in the background. **Quit DotGesture** is at the bottom of the sidebar. Keys 1–5 switch between the screens.
+
+The first run sets up Python packages, and the first camera start downloads Google's hand model (about 8 MB) into `models/`.
+
+## Install on another PC
+
+Download `DotGesture-Setup.exe` (about 100 MB) from this repository's **Releases** page (or copy `dist\DotGesture-Setup.exe` after a build) to the other PC and run it. No admin rights or Python are needed, and nothing is downloaded: the hand model is included. It installs to `%LocalAppData%\Programs\DotGesture`, adds a Start menu shortcut (desktop and "start with Windows" are optional), and appears in **Settings → Apps**, where you can uninstall it. Settings and taught gestures live in `%APPDATA%\DotGesture`; the uninstaller asks whether to keep them.
+
+The exe isn't code-signed, so Windows SmartScreen may say "Windows protected your PC" the first time: click **More info → Run anyway**.
+
+Silent install: `DotGesture-Setup.exe /S [/D=folder] [/NODESKTOP]`.
+
+To build from a fresh clone: `py -3.14 -m venv .venv`, then `.venv\Scripts\pip install -r requirements.txt pyinstaller`, then `.venv\Scripts\python.exe packaging\build.py` (about 2 minutes; `--setup-only` rebuilds just the installer).
+
+## Use
+
+- **Air mouse (trackpad mode):** point with your index finger (or make an L) and move your hand. It behaves like a laptop touchpad: slow moves are precise, and a quick flick of about 10 cm crosses the screen. To reposition your hand without moving the cursor, curl your index finger (or open your hand), move, and point again, like lifting a mouse. Adjust **Cursor speed** on the Live screen. **Settings** has steadiness, flick boost and pinch sensitivity; **Settings → Advanced** has every number, including the older *absolute* mode (a box in the camera view maps to the screen).
+- **Click:** a quick thumb-and-index pinch. **Drag:** pinch and hold, move, then release. **Right-click:** pinch thumb to middle finger.
+- **Scroll:** show a peace sign, then move your hand up or down. The further you move, the faster it scrolls.
+- **Pause everything:** hold the shaka/"call me" hand for 1 second. Do it again to resume, or use the Pause button.
+- The full default list is in REVIEW.md, and everything can be changed on the **Gestures** screen: click a gesture to change what it does, or **+ Add**. **Try it** runs the action after 2 s so you can check it first.
+
+### Teach your own gesture
+Open **My gestures** and follow the three numbered steps:
+1. Type a name.
+2. Press **Record** and hold the pose: 2 s to get ready, then 3 s of recording.
+3. Pick what it does. This opens by itself when recording succeeds.
+
+If your pose looks like a built-in one, DotGesture tells you, and yours takes priority. The ↻ button records a gesture again, which helps one that's hard to trigger. **Open something → Pick an app…** lists every installed app, Store apps included.
+
+### If it seems frozen
+It's probably **paused**: holding the shaka (thumb + pinky) for 1.5 s toggles pause. A red "Gestures paused" badge shows in the bottom-right corner while paused. Click it to resume.
+
+### Gestures for one app
+On the **Gestures** screen press **+ For one app** and choose the program (apps you used recently are listed first) or type its file name, e.g. `spotify.exe`. Mappings in that profile replace the default ones only while that app is in front. Profiles are included for Brave, Chrome, Edge and PowerPoint, where swipes change tabs or slides.
+
+### Action types
+| Action | Value |
+|---|---|
+| hotkey | `ctrl+shift+t`, `win+d`, `volumeup`, `playpause`, `f5` … |
+| key_hold | key held down while the gesture is held, e.g. `shift` |
+| mouse | `left:click`, `left:double`, `left:drag`, `left:click_drag`, `right:click` |
+| scroll | (none) move your hand up/down |
+| type | any text, including emoji |
+| launch | app, file, folder or URL |
+| pause | (none) |
+| none | switches a gesture off (useful in an app profile) |
+
+Triggers: **tap** fires once, **hold** fires after holding (per-mapping hold time is allowed), **repeat** keeps firing while held.
+
+## Tips
+- Light from the front works best. Keep your hand 30–70 cm from the camera.
+- Untick **Show camera picture** to save a little CPU. Gestures keep working, and **Show picture** brings it back. The picture is only sent while the Live or My gestures screen is visible. The camera also drops to about 6 fps when no hand is visible.
+- DotGesture asks Windows not to slow it down when another app is in front (it opts out of Efficiency mode and raises its priority a little), so gestures work the same over a browser or video player.
+- Settings live in `config.json` and taught gestures in `custom_gestures.json`.

@@ -1,0 +1,465 @@
+"""Hand pose recognition: built-in poses, taught (custom) poses, swipes, smoothing."""
+import math
+import time
+from collections import deque
+
+import numpy as np
+
+WRIST = 0
+TIPS = [4, 8, 12, 16, 20]
+PIPS = [3, 6, 10, 14, 18]
+
+
+def _d(a, b):
+    return math.dist(a[:2], b[:2])
+
+
+def hand_size(lm):
+    return max(_d(lm[0], lm[9]), 1e-6)
+
+
+def palm_anchor(lm):
+    """A point that barely moves when fingers pinch: mean of wrist and knuckles."""
+    pts = [lm[i] for i in (0, 5, 9, 13, 17)]
+    return (sum(p[0] for p in pts) / 5, sum(p[1] for p in pts) / 5)
+
+
+def knuckle_anchor(lm):
+    """Cursor anchor: the four knuckles. They hardly move when the fingertips pinch,
+    but follow wrist movements more than the palm centre does."""
+    pts = [lm[i] for i in (5, 9, 13, 17)]
+    return (sum(p[0] for p in pts) / 4, sum(p[1] for p in pts) / 4)
+
+
+class Trackpad:
+    """Hand position (smoothed, frame units) -> cursor movement in pixels, like a touchpad.
+
+    Shake is filtered by *distance*, not speed: while the hand rests, the cursor stays put
+    until the hand leaves a small circle around where it rested. Once moving, every bit of
+    movement counts, however slow, so careful millimetre moves reach the cursor. Faster
+    moves get extra gain (acceleration), as on a laptop touchpad."""
+
+    REST_S = 0.3  # still this long (within the circle) = resting again
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last = self.rest = self.hold = None
+        self.moving = False
+        self.hold_t = 0.0
+
+    def update(self, x, y, t, s, screen_w, aspect):
+        y = y * aspect                    # frame height is shorter than its width
+        r = s.get("pointer_jitter", 0.018) / 4
+        if self.last is None:
+            self.last, self.rest, self.hold, self.hold_t = (x, y, t), (x, y), (x, y), t
+            return 0.0, 0.0
+        lx, ly, lt = self.last
+        self.last = (x, y, t)
+        dt = max(t - lt, 1e-3)
+        dx, dy = x - lx, y - ly
+        if not self.moving:
+            ox, oy = x - self.rest[0], y - self.rest[1]
+            d = math.hypot(ox, oy)
+            if d < r:
+                return 0.0, 0.0
+            self.moving = True
+            self.hold, self.hold_t = (x, y), t
+            k = (d - r) / d               # only the part beyond the circle: no jump
+            dx, dy = ox * k, oy * k
+        elif math.hypot(x - self.hold[0], y - self.hold[1]) > r:
+            self.hold, self.hold_t = (x, y), t
+        elif t - self.hold_t > self.REST_S:
+            self.moving = False
+            self.rest = self.hold
+        v = math.hypot(dx, dy) / dt       # frame widths per second
+        accel = 1 + s.get("acceleration", 2.0) * min(v / 0.5, 2.5)
+        gain = s.get("sensitivity", 2.0) * screen_w * accel
+        return dx * gain, dy * gain
+
+
+def finger_weight(clf, s):
+    """How much the index fingertip (vs. the knuckles) steers the cursor right now.
+
+    Pointing, the fingertip counts, so small finger moves are enough. As the thumb comes
+    in for a pinch it fades out, so closing the pinch doesn't drag the cursor."""
+    if not clf.fingers[1] or clf.p_idx is None:
+        return 0.0
+    full, none = s["pinch_off"] + 0.5, s["pinch_off"]   # fades as soon as the thumb heads in
+    k = min(max((clf.p_idx - none) / (full - none), 0.0), 1.0)
+    # Only a straight finger steers: folding it down to pinch must not drag the cursor.
+    straight = min(max((clf.bends[0] - 0.8) / 0.15, 0.0), 1.0)
+    return s.get("finger_weight", 0.6) * k * straight
+
+
+def pointer_delta(dx, dy, dt, s, screen_w, aspect):
+    """Trackpad mode: hand movement (normalized frame units) -> cursor pixels.
+
+    Like a laptop touchpad, the gain grows with speed (pointer acceleration):
+    slow movement is precise, a quick flick crosses the screen. Gain is expressed in
+    screen widths per camera-frame width, the same on both axes.
+    """
+    dy *= aspect                      # frame height is shorter than its width
+    dist = math.hypot(dx, dy)
+    v = dist / dt                     # frame widths per second
+    dead = s.get("pointer_jitter", 0.02)
+    if v < dead:
+        return 0.0, 0.0
+    soft = min((v - dead) / (2 * dead), 1.0)  # fade in gently above the jitter level
+    accel = 1 + s.get("acceleration", 2.0) * min(v / 0.5, 2.5)
+    gain = s.get("sensitivity", 2.0) * screen_w * accel * soft
+    return dx * gain, dy * gain
+
+
+def finger_states(lm):
+    """[thumb, index, middle, ring, pinky] extended? Rotation-independent."""
+    size = hand_size(lm)
+    states = []
+    # Thumb: tip clearly away from the index knuckle and further out than its IP joint.
+    thumb_out = _d(lm[4], lm[5]) / size > 0.5 and _d(lm[4], lm[17]) > _d(lm[3], lm[17]) * 1.05
+    states.append(thumb_out)
+    for tip, pip in zip(TIPS[1:], PIPS[1:]):
+        states.append(_d(lm[tip], lm[WRIST]) > _d(lm[pip], lm[WRIST]) * 1.12)
+    return states
+
+
+PATTERNS = {
+    (0, 0, 0, 0, 0): "fist",
+    (1, 1, 1, 1, 1): "open_palm",
+    (0, 1, 1, 1, 1): "four",
+    (0, 1, 0, 0, 0): "point",
+    (1, 1, 0, 0, 0): "L",
+    (0, 1, 1, 0, 0): "peace",
+    (1, 1, 1, 0, 0): "peace",
+    (0, 1, 1, 1, 0): "three",
+    (0, 1, 0, 0, 1): "rock",
+    (1, 0, 0, 0, 1): "call",
+    (1, 1, 0, 0, 1): "love",
+    (0, 0, 0, 0, 1): "pinky",
+}
+
+
+FINGER_JOINTS = [(5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20)]
+
+
+def _d3(a, b):
+    return math.dist(a, b)
+
+
+def _cos(a, b, c, d):
+    """Cosine of the angle between vectors a->b and c->d (1 = straight finger)."""
+    u = [b[i] - a[i] for i in range(3)]
+    v = [d[i] - c[i] for i in range(3)]
+    nu, nv = math.hypot(*u), math.hypot(*v)
+    if nu < 1e-9 or nv < 1e-9:
+        return 0.0
+    return sum(x * y for x, y in zip(u, v)) / (nu * nv)
+
+
+def finger_states_3d(wl, prev=None):
+    """Finger states from MediaPipe's metric 3D 'world' landmarks.
+
+    A finger pointing at the camera looks short in the 2D picture and used to read as
+    curled; its 3D bend angle doesn't change. Hysteresis keeps borderline fingers from
+    flickering between frames."""
+    states = []
+    size = max(_d3(wl[0], wl[9]), 1e-6)
+    # Thumb: out = away from the index knuckle AND not lying against the curled
+    # fingers. A thumb tucked across a fist sits a few cm in front of the knuckles,
+    # so distance from the knuckle alone isn't enough in 3D.
+    thumb_far = _d3(wl[4], wl[5]) / size
+    near_fingers = min(_d3(wl[4], wl[j]) for j in (10, 11, 12, 14, 15, 16)) / size
+    thumb_straight = _cos(wl[2], wl[3], wl[3], wl[4])
+    was = prev[0] if prev else False
+    states.append(thumb_far > (0.45 if was else 0.55) and near_fingers > (0.3 if was else 0.38)
+                  and thumb_straight > (0.3 if was else 0.5))
+    for k, (mcp, pip, dip, tip) in enumerate(FINGER_JOINTS, start=1):
+        bend = _cos(wl[mcp], wl[pip], wl[dip], wl[tip])
+        was = prev[k] if prev else False
+        states.append(bend > (0.2 if was else 0.45))
+    return states
+
+
+PINCH_REOPEN = 0.09  # how far a pinch must open (or close again) relative to its extreme
+
+
+class BuiltinClassifier:
+    def __init__(self):
+        self.pinching = False
+        self.pinching_mid = False
+        self.fingers = [False] * 5
+        self.p_idx = None
+        self.p_ext = None    # tightest pinch while pinched / widest opening since release
+        self.pinch_age = 0   # frames the current pinch has lasted
+        self.bends = [1.0] * 4
+
+    def _pinch_state(self, p, pinch_on, pinch_off):
+        """Pinch with relative hysteresis: a quick tap-tap never opens the fingers wide,
+        so besides the fixed thresholds a pinch also lets go once it opens clearly from
+        its tightest point, and closes again once it narrows clearly from its widest."""
+        if self.pinching:
+            self.pinch_age += 1
+            self.p_ext = min(self.p_ext, p)
+            # The early (relative) release is only for quick taps: during a longer pinch
+            # (a drag, e.g. selecting text) fingers loosen a little as the hand moves, and
+            # that must not drop what you're dragging.
+            quick = self.pinch_age <= 6
+            if p > pinch_off or (quick and p > pinch_on and p > self.p_ext + PINCH_REOPEN):
+                self.p_ext = p
+                return False
+            return True
+        self.p_ext = p if self.p_ext is None else max(self.p_ext, p)
+        if p < pinch_on and (p < pinch_on - PINCH_REOPEN or p < self.p_ext - PINCH_REOPEN):
+            self.p_ext = p
+            self.pinch_age = 0
+            return True
+        return False
+
+    def classify(self, lm, pinch_on, pinch_off, wl=None):
+        """lm: normalized image landmarks; wl: optional 3D world landmarks (metres)."""
+        size = hand_size(lm)
+        if wl:
+            # Real 3D fingertip distances: a thumb that only *looks* close to the index
+            # finger in the picture (but is in front of or behind it) isn't a pinch.
+            s3 = max(_d3(wl[0], wl[9]), 1e-6)
+            p_idx = _d3(wl[4], wl[8]) / s3
+            p_mid = _d3(wl[4], wl[12]) / s3
+            mid_reach = _d3(wl[12], wl[0]) / s3 > 1.15
+        else:
+            p_idx = _d(lm[4], lm[8]) / size
+            p_mid = _d(lm[4], lm[12]) / size
+            mid_reach = _d(lm[12], lm[0]) / size > 1.15
+        self.p_idx = p_idx
+        idx_close = self._pinch_state(p_idx, pinch_on, pinch_off)
+        # A thumb tucked against a curled middle finger is not a pinch: the middle
+        # finger must reach out from the palm to meet the thumb. Right-click is the
+        # costliest mistake (a menu pops up), so it has to close further to start.
+        mid_close = mid_reach and p_mid < (pinch_off if self.pinching_mid else pinch_on * 0.85)
+        if wl and idx_close:
+            # In a fist the thumb rests across the curled index (and middle) finger, close
+            # to its tip without touching it. A pinch either keeps the index finger reaching
+            # out, or — folding the finger down onto the thumb — touches the very tip: the
+            # thumb is then nearer the index tip than to any other joint of those fingers.
+            d_tip = _d3(wl[4], wl[8])
+            tip_touch = d_tip < min(_d3(wl[4], wl[j]) for j in (6, 7, 10, 11))
+            idx_close = tip_touch or _cos(wl[5], wl[6], wl[7], wl[8]) > -0.5
+        if idx_close and mid_close:  # both touching: the closer one wins
+            idx_close, mid_close = p_idx <= p_mid, p_mid < p_idx
+        self.pinching, self.pinching_mid = idx_close, mid_close
+        f = finger_states_3d(wl, self.fingers) if wl else finger_states(lm)
+        self.fingers = f
+        if wl:
+            self.bends = [_cos(wl[a], wl[b], wl[c], wl[d]) for a, b, c, d in FINGER_JOINTS]
+        if self.pinching:
+            return "ok" if f[2] and f[3] and f[4] else "pinch"
+        if self.pinching_mid:
+            # index clearly straight, ring and pinky clearly curled
+            if f[1] and not f[3] and not f[4] and (not wl or (self.bends[0] > 0.6 and self.bends[2] < 0.3)):
+                return "pinch_middle"
+            return None
+        key = tuple(int(x) for x in f)
+        if key == (1, 0, 0, 0, 0):
+            if wl and max(self.bends) > 0.2:  # a finger half open: not a clean thumbs up/down
+                return None
+            dy = (lm[4][1] - lm[2][1]) / size
+            if dy < -0.35:
+                return "thumbs_up"
+            if dy > 0.35:
+                return "thumbs_down"
+            return None
+        return PATTERNS.get(key)
+
+
+def features(lm, handedness="Right"):
+    """Wrist-relative, size-normalized landmarks; left hands mirrored to look like right."""
+    a = np.asarray(lm, dtype=np.float32)
+    a = a - a[0]
+    a /= hand_size(lm)
+    if handedness == "Left":
+        a[:, 0] *= -1
+    a[:, 2] *= 0.5  # depth from a single webcam is noisy; weight it down
+    return a.flatten().tolist()
+
+
+class CustomClassifier:
+    """Nearest-neighbour over recorded samples: RMS per-landmark distance, so a few
+    clearly different fingers count for more than many slightly different joints."""
+
+    def __init__(self):
+        self.names, self.mat = [], None
+        self.version = -1
+
+    def rebuild(self, custom, version):
+        names, rows = [], []
+        for name, samples in custom.items():
+            for s in samples:
+                names.append(name)
+                rows.append(s)
+        self.names = names
+        self.mat = np.asarray(rows, dtype=np.float32).reshape(len(rows), 21, 3) if rows else None
+        self.version = version
+
+    def classify(self, feat, threshold, active=None):
+        """Best match under `threshold`. `active`: names that do something; the others are
+        skipped so an unused taught gesture can't swallow built-in ones."""
+        if self.mat is None:
+            return None, None
+        q = np.asarray(feat, dtype=np.float32).reshape(1, 21, 3)
+        dist = np.sqrt((np.linalg.norm(self.mat - q, axis=2) ** 2).mean(axis=1))
+        if active is not None:
+            dist = np.where([n in active for n in self.names], dist, np.inf)
+        i = int(dist.argmin())
+        best = float(dist[i])
+        if not np.isfinite(best):
+            return None, None
+        # Ambiguous between two of your gestures: neither.
+        others = dist[[n != self.names[i] for n in self.names]] if len(set(self.names)) > 1 else np.array([])
+        if others.size and np.isfinite(others.min()) and others.min() < best * 1.15:
+            return None, best
+        return (self.names[i] if best < threshold else None), best
+
+
+class Stabilizer:
+    """Turns noisy per-frame labels into start/end events."""
+
+    def __init__(self):
+        self.current = None
+        self.since = 0.0
+        self.candidate = None
+        self.count = 0
+
+    def update(self, label, stable_frames, release_frames, now, steady=True):
+        """A new gesture needs `stable_frames` in a row; losing the hand needs `release_frames`.
+
+        While the hand is moving fast (`steady` False) a new gesture can't start: fingers
+        blur and pass through other shapes on the way between two poses."""
+        if label == self.current:
+            self.candidate, self.count = None, 0
+            return []
+        if label is not None and not steady:
+            self.candidate, self.count = None, 0
+            return []
+        if label == self.candidate:
+            self.count += 1
+        else:
+            self.candidate, self.count = label, 1
+        needed = stable_frames if label is not None else release_frames
+        if self.count < needed:
+            return []
+        events = []
+        if self.current is not None:
+            events.append(("end", self.current))
+        self.current, self.since = label, now
+        self.candidate, self.count = None, 0
+        if label is not None:
+            events.append(("start", label))
+        return events
+
+    def force_end(self):
+        ev = [("end", self.current)] if self.current is not None else []
+        self.current, self.candidate, self.count = None, None, 0
+        return ev
+
+
+class SwipeDetector:
+    """Fast, straight move of an open hand.
+
+    Guards against the usual accidents: the hand must first be shown open and fairly
+    still (armed) — raising a hand into view or dropping it to rest isn't a swipe — the
+    path must be straight, and the hand must still be in view just after the move."""
+
+    ARM_S = 0.25        # open and calm this long before a swipe can start
+    CALM = 0.35         # frame widths/s that still count as calm
+    CONFIRM_S = 0.12    # hand must still be seen this long after the move
+
+    def __init__(self):
+        self.hist = deque()
+        self.cooldown_until = 0.0
+        self.calm_since = None
+        self.pending = None   # (name, time detected)
+
+    def _reset(self):
+        self.hist.clear()
+        self.calm_since = None
+
+    def update(self, pos, label, s, now):
+        """pos is the palm anchor in normalized frame coords, or None."""
+        if self.pending:
+            name, t = self.pending
+            if pos is None:                 # hand left the picture: it was dropped, not swiped
+                self.pending = None
+            elif now - t >= self.CONFIRM_S:
+                self.pending = None
+                self.cooldown_until = now + s["swipe_cooldown_ms"] / 1000
+                return name
+            return None
+        # mid-swipe the blurred hand often reads as no shape at all: that's fine
+        if pos is None or (label not in s["swipe_gestures"] and not (label is None and self.hist)):
+            self._reset()
+            return None
+        win = s["swipe_window_ms"] / 1000
+        if self.hist:
+            pt, pp = self.hist[-1]
+            v = math.hypot(pos[0] - pp[0], pos[1] - pp[1]) / max(now - pt, 1e-3)
+            if v < self.CALM:
+                if self.calm_since is None:
+                    self.calm_since = now
+            elif self.calm_since is not None and now - self.calm_since < self.ARM_S:
+                self.calm_since = None      # moving before it was armed
+        self.hist.append((now, pos))
+        while len(self.hist) > 2 and now - self.hist[0][0] > win:
+            self.hist.popleft()
+        armed = self.calm_since is not None and self.calm_since <= now - self.ARM_S
+        if now < self.cooldown_until or len(self.hist) < 3 or not armed:
+            return None
+        dx = pos[0] - self.hist[0][1][0]
+        dy = pos[1] - self.hist[0][1][1]
+        path = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1])
+                   for a, b in zip(self.hist, list(self.hist)[1:]))
+        straight = math.hypot(dx, dy) / max(path, 1e-6) > 0.8
+        dist = s["swipe_distance"]
+        name = None
+        if straight and abs(dx) > dist and abs(dx) > 2 * abs(dy):
+            name = "swipe_right" if dx > 0 else "swipe_left"
+        elif straight and abs(dy) > dist * 0.8 and abs(dy) > 2.5 * abs(dx):
+            name = "swipe_down" if dy > 0 else "swipe_up"
+        if name:
+            self.pending = (name, now)
+            self._reset()
+        return None
+
+
+class OneEuro:
+    """One Euro filter: smooth when slow, responsive when fast."""
+
+    def __init__(self, min_cutoff=1.0, beta=5.0, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = None
+        self.t = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def reset(self):
+        self.x = self.dx = self.t = None
+
+    def __call__(self, x, t):
+        if self.x is None:
+            self.x, self.dx, self.t = x, 0.0, t
+            return x
+        dt = max(t - self.t, 1e-3)
+        self.t = t
+        dx = (x - self.x) / dt
+        a_d = self._alpha(self.d_cutoff, dt)
+        self.dx = a_d * dx + (1 - a_d) * self.dx
+        cutoff = self.min_cutoff + self.beta * abs(self.dx)
+        a = self._alpha(cutoff, dt)
+        self.x = a * x + (1 - a) * self.x
+        return self.x
+
+
+def now():
+    return time.perf_counter()

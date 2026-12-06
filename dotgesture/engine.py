@@ -1,0 +1,454 @@
+"""Camera loop: capture → hand landmarks → gesture → actions, plus the preview frame."""
+import os
+import random
+import threading
+import time
+import urllib.request
+from collections import deque
+
+import cv2
+import mediapipe as mp
+from mediapipe.tasks.python.core.base_options import BaseOptions
+from mediapipe.tasks.python import vision
+
+from . import actions, boost
+from .config import MODEL_PATH, MODEL_URL
+from .gestures import (BuiltinClassifier, CustomClassifier, OneEuro, Stabilizer,
+                       SwipeDetector, Trackpad, features, finger_weight, knuckle_anchor,
+                       palm_anchor)
+
+POINTER_LIKE = ("point", "L", "pinch", "pinch_middle")
+STEADY_SPEED = 0.9   # palm speed (frame widths/s) above which no new gesture may start
+
+
+def hand_cut_off(lm, margin=0.0):
+    """True when part of the hand is outside the picture: its finger readings are guesses."""
+    return any(x < -margin or x > 1 + margin or y < -margin or y > 1 + margin for x, y, _ in lm)
+
+# Small 640x480 frames gain nothing from OpenCV's thread pool, and its idle workers cost CPU.
+cv2.setNumThreads(1)
+
+CONNECTIONS = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
+               (5, 9), (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16),
+               (13, 17), (17, 18), (18, 19), (19, 20), (0, 17)]
+ACCENT = (80, 200, 255)  # BGR amber
+GREEN = (120, 220, 120)
+RED = (90, 90, 240)
+
+
+class FrameGrabber:
+    """Reads the camera on its own thread and keeps only the newest frame.
+
+    Reading in the main loop lets frames queue up in the driver whenever processing
+    takes a moment, so the cursor responds to where the hand *was*. Here the loop
+    always gets the latest picture."""
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.cond = threading.Condition()
+        self.frame, self.seq, self.t = None, 0, 0.0
+        self.alive = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        boost.boost_thread()
+        while self.alive:
+            ok, f = self.cap.read()
+            if not ok:
+                time.sleep(0.02)
+                continue
+            with self.cond:
+                self.frame, self.seq, self.t = f, self.seq + 1, time.perf_counter()
+                self.cond.notify_all()
+
+    def get(self, last_seq, timeout=1.0):
+        with self.cond:
+            self.cond.wait_for(lambda: self.seq != last_seq or not self.alive, timeout)
+            return self.frame, self.seq, self.t
+
+    def stop(self):
+        self.alive = False
+        self.thread.join(timeout=2)
+
+
+def ensure_model(log):
+    if os.path.exists(MODEL_PATH):
+        return
+    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+    log("Downloading the hand model from Google (about 8 MB, one time)…")
+    tmp = MODEL_PATH + ".part"
+    urllib.request.urlretrieve(MODEL_URL, tmp)
+    os.replace(tmp, MODEL_PATH)
+
+
+class Engine:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.thread = None
+        self.running = False
+        self.paused = False
+        self.frame = None            # latest annotated BGR frame for the GUI
+        self.frame_lock = threading.Lock()
+        self.status = {"gesture": "-", "app": "-", "fps": 0.0, "hand": False, "custom_dist": None}
+        self.logs = deque(maxlen=200)
+        self.log_count = 0
+        self.want_preview = True     # GUI turns this off while its window is hidden
+        self.recording = None        # dict while teaching a gesture
+        self.record_result = None    # outcome of the last teaching, for the GUI
+        self.error = None
+
+    # ---- public API ----------------------------------------------------------------
+    def log(self, msg):
+        self.logs.append(time.strftime("%H:%M:%S ") + msg)
+        self.log_count += 1
+
+    def start(self):
+        if self.running:
+            return
+        self.running, self.error = True, None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.running = False
+        if self.thread:
+            self.thread.join(timeout=3)
+        self.thread = None
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.log("Paused (hold the pause gesture again to resume)" if self.paused else "Resumed")
+
+    def record(self, name, seconds=3.0, countdown=2.0):
+        t = time.perf_counter()
+        self.recording = {"name": name, "start": t + countdown, "end": t + countdown + seconds, "samples": []}
+
+    def get_frame(self):
+        with self.frame_lock:
+            return self.frame
+
+    # ---- loop ----------------------------------------------------------------------
+    def _run(self):
+        try:
+            # Stay fast while another app is in front (see boost.py).
+            self.log("Speed: " + boost.full_speed(True))
+            boost.boost_thread(boost.THREAD_PRIORITY_HIGHEST)
+            ensure_model(self.log)
+            self._loop()
+        except Exception as e:  # surface it in the GUI instead of dying silently
+            self.error = str(e)
+            self.log(f"Engine stopped: {e}")
+        finally:
+            boost.full_speed(False)
+            self.running = False
+
+    def _loop(self):
+        s = self.cfg.settings
+        cap = cv2.VideoCapture(int(s["camera_index"]), cv2.CAP_DSHOW)
+        # Ask for compressed 30 fps; many webcams only reach 30 fps at 640x480 in MJPG.
+        # Cameras that can't simply ignore the request.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FPS, 30)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if not cap.isOpened():
+            raise RuntimeError("Could not open the camera (is another app using it?)")
+        opts = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=MODEL_PATH),
+            running_mode=vision.RunningMode.VIDEO, num_hands=1,
+            min_hand_detection_confidence=0.6, min_hand_presence_confidence=0.6,
+            min_tracking_confidence=0.6)
+        landmarker = vision.HandLandmarker.create_from_options(opts)
+        builtin, custom = BuiltinClassifier(), CustomClassifier()
+        stab, swipe = Stabilizer(), SwipeDetector()
+        fx, fy = OneEuro(), OneEuro()
+        pad = Trackpad()
+        vanchor = None          # fingertip/knuckle blend that steers the cursor
+        prev_tip = prev_knuckle = None
+        active_custom, active_ver = set(), -1
+        prev_palm = None
+        want_frames, pointer_block_until = 0, 0.0
+        prev_p, closing_until = None, 0.0
+        prev_p_frame = None
+        scroll_break = 0   # frames in a row the scroll pose has been lost
+        dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
+        sw, sh = actions.screen_size()
+        glide = actions.get_glide()
+        fw = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640
+        fh = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480
+        aspect = fh / fw  # makes up/down and left/right hand movement equally fast
+        self.log(f"Camera started ({int(fw)}x{int(fh)}, {cap.get(cv2.CAP_PROP_FPS):.0f} fps requested)")
+
+        t0 = time.perf_counter()
+        last_ts = -1
+        app, app_check = None, 0.0
+        own_pid = os.getpid()
+        fast = actions.FastMouse(self.log)
+        grabber = FrameGrabber(cap)
+        seq = 0
+        pointer_seen = 0.0
+        errors = 0
+        last_seen = time.perf_counter()
+        fps_t, fps_n = time.perf_counter(), 0
+        last_cursor = None
+        prev_small, last_detect = None, 0.0
+        try:
+            while self.running:
+                s = self.cfg.settings
+                frame, new_seq, cap_t = grabber.get(seq)
+                if frame is None or new_seq == seq:
+                    continue
+                seq = new_seq
+                now = cap_t  # time the picture was taken, not when we got round to it
+                frame = cv2.flip(frame, 1)  # mirror: moving right moves the cursor right
+                ts = int((now - t0) * 1000)
+                if ts <= last_ts:
+                    ts = last_ts + 1
+                last_ts = ts
+                try:
+                    # With no hand in view MediaPipe runs its costly palm detector on every frame.
+                    # While idle, only run it when the picture changes (or every 2 s as a safety net).
+                    run_detect = True
+                    if now - last_seen > 3 and not self.recording:
+                        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (80, 60))
+                        moved = prev_small is None or cv2.absdiff(small, prev_small).mean() > 2.5
+                        prev_small = small
+                        run_detect = moved or now - last_detect > 2.0
+                    else:
+                        prev_small = None
+                    found = None
+                    if run_detect:
+                        last_detect = now
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        res = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+                        if res.hand_landmarks:
+                            found = res
+
+                    if custom.version != self.cfg.version:
+                        custom.rebuild(self.cfg.custom, self.cfg.version)
+                    if active_ver != self.cfg.version:  # taught gestures that do something
+                        active_ver = self.cfg.version
+                        with self.cfg.lock:
+                            active_custom = {m["gesture"] for p in self.cfg.data["profiles"].values()
+                                             for m in p if m.get("action") != "none"} & set(self.cfg.custom)
+
+                    if now - app_check > 0.5:
+                        app_check = now
+                        pid, name = actions.foreground_app()
+                        if pid != own_pid and name:
+                            app = name
+                    mappings = self.cfg.mappings_for(app)
+                    self.status["app"] = app if app in self.cfg.data["profiles"] else f"{app or '-'} (default)"
+
+                    lm = anchor = None
+                    raw = None
+                    steady = True
+                    if found:
+                        last_seen = now
+                        lm = [(p.x, p.y, p.z) for p in found.hand_landmarks[0]]
+                        hand = found.handedness[0][0].category_name if found.handedness else "Right"
+                        anchor = palm_anchor(lm)
+                        feat = features(lm, hand)
+                        wl = ([(p.x, p.y, p.z) for p in found.hand_world_landmarks[0]]
+                              if getattr(found, "hand_world_landmarks", None) else None)
+                        braw = builtin.classify(lm, s["pinch_on"], s["pinch_off"], wl)
+                        name, dist = (custom.classify(feat, s["custom_threshold"], active_custom)
+                                      if active_custom else (None, None))
+                        self.status["custom_dist"] = dist
+                        # Your own gesture beats a built-in one, but a pointing or clicking
+                        # pose (used all the time) is only overridden by a very close match.
+                        if name and braw in POINTER_LIKE and dist > s["custom_threshold"] * 0.6:
+                            name = None
+                        raw = name or braw
+                        if hand_cut_off(lm) and raw not in POINTER_LIKE:
+                            raw = None  # part of the hand is outside the picture: don't guess
+                        if prev_palm is not None:
+                            v = ((anchor[0] - prev_palm[0]) ** 2 + (anchor[1] - prev_palm[1]) ** 2) ** 0.5
+                            steady = v / max(now - prev_palm[2], 1e-3) < STEADY_SPEED
+                        prev_palm = (anchor[0], anchor[1], now)
+                    else:
+                        feat = None
+                        prev_palm = None
+                    self._record_sample(feat, now, raw)
+                    if found and prev_p_frame is not None:
+                        prev_p = prev_p_frame
+                    prev_p_frame = (builtin.p_idx, now) if found and builtin.p_idx is not None else None
+                    self.status["hand"] = lm is not None
+
+                    # gesture lifecycle ------------------------------------------------
+                    for kind, g in stab.update(raw, s["stable_frames"], s["release_frames"], now, steady):
+                        if kind == "end":
+                            dispatcher.end(now)
+                        else:
+                            m = mappings.get(g)
+                            if (m and m.get("action") not in ("none", "mouse")  # mouse: fast path below
+                                    and (not self.paused or m.get("action") == "pause")):
+                                dispatcher.start(m, now, anchor)
+                    act = dispatcher.active
+                    if act and act["m"].get("action") == "scroll" and raw != act["m"]["gesture"]:
+                        # A misread frame or two just skips those frames; the pose lost for three frames
+                        # in a row means the hand is leaving (going to rest), so the movement
+                        # not yet sent is dropped instead of scrolling the page.
+                        scroll_break += 1
+                        if scroll_break >= 3:
+                            dispatcher.hold_scroll()
+                        dispatcher.update(now, None)
+                    else:
+                        scroll_break = 0
+                        dispatcher.update(now, anchor)
+                    fast.update(raw, mappings, anchor, now, s, glide, not self.paused,
+                                builtin.p_idx if lm is not None else None)
+                    self.status["gesture"] = fast.g or stab.current or "-"
+
+                    if not self.paused:
+                        sname = swipe.update(anchor, raw, s, now)
+                        if sname:
+                            self.log(f"Detected {sname}")
+                            m = mappings.get(sname)
+                            if m and m.get("action") not in (None, "none"):
+                                dispatcher.run_once(m)
+
+                    # pointer ------------------------------------------------------------
+                    # Move the cursor for the pointer gestures, for any unrecognised pose with the
+                    # index finger up, and while a mouse button is held. A pose that drops out
+                    # for a frame or two keeps the cursor tracking (grace period) instead of
+                    # stopping and restarting it.
+                    index_up = bool(lm) and builtin.fingers[1]
+                    want = lm is not None and (raw in s["pointer_gestures"] or fast.g is not None
+                                               or (raw is None and index_up))
+                    if want:
+                        pointer_seen = now
+                    want_frames = want_frames + 1 if want else 0
+                    in_grace = lm is not None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000
+                    scrolling = bool(dispatcher.active) and dispatcher.active["m"].get("action") == "scroll"
+                    if scrolling:
+                        pointer_block_until = now + 0.5   # hand going to rest after scrolling
+                    engaged = vanchor is not None
+                    # The cursor only *starts* following on a deliberate point: two frames in a
+                    # row, hand not swinging, not right after scrolling. A pinch always may.
+                    can_engage = fast.g is not None or (want_frames >= 2 and steady
+                                                         and now >= pointer_block_until)
+                    cursor_on = (s["pointer_enabled"] and not self.paused and not scrolling
+                                 and ((engaged and (want or in_grace)) or (want and can_engage)))
+                    if cursor_on:
+                        glide.begin()
+                        # Steer with a blend of the knuckles and the index fingertip, mixed
+                        # as movement (not position), so the blend can change without jumps.
+                        knuckle, tip = knuckle_anchor(lm), (lm[8][0], lm[8][1])
+                        w = finger_weight(builtin, s) if fast.g is None else 0.0
+                        if vanchor is None:
+                            vanchor = list(knuckle)
+                        else:
+                            for i in (0, 1):
+                                vanchor[i] += ((1 - w) * (knuckle[i] - prev_knuckle[i])
+                                               + w * (tip[i] - prev_tip[i]))
+                        prev_knuckle, prev_tip = knuckle, tip
+                        fx.min_cutoff = fy.min_cutoff = s["smoothing"]
+                        fx.beta = fy.beta = s["responsiveness"]
+                        x, y = fx(vanchor[0], now), fy(vanchor[1], now)
+                        if s.get("pointer_mode", "trackpad") == "absolute":
+                            bx0, bx1, by0, by1 = s["box_left"], s["box_right"], s["box_top"], s["box_bottom"]
+                            nx = min(max((x - bx0) / max(bx1 - bx0, 0.05), 0), 1)
+                            ny = min(max((y - by0) / max(by1 - by0, 0.05), 0), 1)
+                            glide.set_target(nx * (sw - 1), ny * (sh - 1))
+                        else:
+                            dx, dy = pad.update(x, y, now, s, sw, aspect)
+                            # Fingers closing fast toward a pinch: hold the cursor where it is,
+                            # so the tap lands on what you were pointing at.
+                            p = builtin.p_idx
+                            if p is not None and prev_p is not None and fast.g is None:
+                                if p < s["pinch_off"] + 0.45 and (prev_p[0] - p) / max(now - prev_p[1], 1e-3) > 0.9:
+                                    closing_until = now + 0.15
+                            if (dx or dy) and now >= closing_until:
+                                glide.nudge(dx, dy)
+                            last_cursor = (x, y, now)
+                    elif lm is None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000:
+                        pass  # hand missed for a frame: keep the tracking state, carry on next frame
+                    else:
+                        if last_cursor is not None or fx.x is not None:
+                            glide.end()
+                        fx.reset(); fy.reset(); pad.reset()
+                        vanchor = prev_tip = prev_knuckle = None
+                        last_cursor = None
+
+                    # preview + fps ------------------------------------------------------
+                    fps_n += 1
+                    if lm is not None:  # how long from camera picture to cursor/action, in ms
+                        lat = (time.perf_counter() - now) * 1000
+                        self.status["latency_ms"] = 0.9 * self.status.get("latency_ms", lat) + 0.1 * lat
+                    if now - fps_t >= 1:
+                        self.status["fps"] = fps_n / (now - fps_t)
+                        fps_t, fps_n = now, 0
+                    if (s["show_preview"] and self.want_preview) or self.recording:
+                        self._draw(frame, lm, s, cursor_on)
+                        with self.frame_lock:
+                            self.frame = frame
+                    if now - last_seen > 3 and not self.recording:
+                        time.sleep(1 / max(s["idle_fps"], 1))  # nobody there: save battery
+                except Exception as e:  # one bad frame must never stop gesture control
+                    fast.release(glide)
+                    errors += 1
+                    if errors <= 3 or errors % 100 == 0:
+                        self.log(f"Skipped a frame after an error ({errors}): {e!r}")
+
+        finally:
+            grabber.stop()
+            fast.release(glide)
+            glide.end()
+            dispatcher.end()
+            landmarker.close()
+            cap.release()
+            with self.frame_lock:
+                self.frame = None
+            self.log("Camera stopped")
+
+    def _record_sample(self, feat, now, seen=None):
+        r = self.recording
+        if not r:
+            return
+        if r["start"] <= now <= r["end"]:
+            if feat is not None:
+                r["samples"].append(feat)
+                r.setdefault("seen", []).append(seen)
+        elif now > r["end"]:
+            samples = r["samples"]
+            self.recording = None
+            name = r["name"]
+            if len(samples) < 8:
+                msg = "I couldn't see your hand clearly. Keep it inside the picture and try again."
+                self.record_result = {"name": name, "ok": False, "msg": msg}
+                self.log(f"Teaching '{name}' failed: hand not visible")
+                return
+            if len(samples) > 40:
+                samples = random.sample(samples, 40)
+            with self.cfg.lock:
+                self.cfg.custom[name] = samples
+            self.cfg.save()
+            # Does it look like a built-in gesture? Then that one will stop working.
+            seen_list = [x for x in r.get("seen", []) if x and x != name]
+            clash = max(set(seen_list), key=seen_list.count) if seen_list else None
+            if clash and seen_list.count(clash) < len(r.get("seen", [])) * 0.5:
+                clash = None
+            self.record_result = {"name": name, "ok": True, "count": len(samples), "clash": clash}
+            self.log(f"Learned gesture '{name}' from {len(samples)} frames")
+
+    def _draw(self, frame, lm, s, cursor_on):
+        h, w = frame.shape[:2]
+        if s.get("pointer_mode", "trackpad") == "absolute":
+            box = (int(s["box_left"] * w), int(s["box_top"] * h), int(s["box_right"] * w), int(s["box_bottom"] * h))
+            cv2.rectangle(frame, box[:2], box[2:], GREEN if cursor_on else (110, 110, 110), 1)
+        if lm:
+            pts = [(int(x * w), int(y * h)) for x, y, _ in lm]
+            for a, b in CONNECTIONS:
+                cv2.line(frame, pts[a], pts[b], ACCENT, 2)
+            for p in pts:
+                cv2.circle(frame, p, 3, (255, 255, 255), -1)
+            ax, ay = knuckle_anchor(lm)  # the point that drives the cursor
+            cv2.circle(frame, (int(ax * w), int(ay * h)), 7, GREEN if cursor_on else (110, 110, 110), 2)
+        # Gesture name, pause and countdown are shown by the window itself; while recording,
+        # a red frame round the picture makes it obvious the camera is taking samples.
+        r = self.recording
+        if r and time.perf_counter() >= r["start"]:
+            cv2.rectangle(frame, (2, 2), (w - 3, h - 3), RED, 4)

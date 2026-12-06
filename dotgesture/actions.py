@@ -66,8 +66,31 @@ def type_text(text):
         user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
 
 
+MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x0001, 0x8000, 0x4000
+
+
+def set_cursor(x, y):
+    """Move the cursor. While a mouse button is held it's sent as real mouse movement
+    (SendInput): SetCursorPos only teleports the pointer, which text selection accepts
+    but image viewers and other pointer-event apps (WebView2/Chromium, e.g. WhatsApp's
+    photo viewer) don't treat as a drag."""
+    x, y = int(x), int(y)
+    held = (user32.GetAsyncKeyState(0x01) | user32.GetAsyncKeyState(0x02)) & 0x8000
+    if held:
+        vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        vw, vh = max(user32.GetSystemMetrics(78), 2), max(user32.GetSystemMetrics(79), 2)
+        inp = INPUT(type=0)
+        inp.u.mi = MOUSEINPUT(round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1)), 0,
+                              MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+        cx, cy = cursor_pos()
+        if abs(cx - x) + abs(cy - y) <= 2:
+            return
+    user32.SetCursorPos(x, y)       # (also where SendInput is refused, e.g. over admin windows)
+
+
 def move_cursor(x, y):
-    user32.SetCursorPos(int(x), int(y))
+    set_cursor(x, y)
 
 
 def cursor_pos():
@@ -170,7 +193,7 @@ class CursorGlide:
             self.target = [pos[1], pos[2]]
             self.cur = list(self.target)
             p = (round(pos[1]), round(pos[2]))
-            user32.SetCursorPos(*p)
+            set_cursor(*p)
             self.last_set = p
 
     def snap(self, x, y):
@@ -180,7 +203,7 @@ class CursorGlide:
             if self.active:
                 self.target = [float(p[0]), float(p[1])]
                 self.cur = list(self.target)
-            user32.SetCursorPos(*p)
+            set_cursor(*p)
             self.last_set = p
 
     def wheel(self, units):
@@ -222,7 +245,7 @@ class CursorGlide:
                     self.cur[1] += (self.target[1] - self.cur[1]) * 0.6
                     pos = (round(self.cur[0]), round(self.cur[1]))
                     if pos != self.last_set:
-                        user32.SetCursorPos(*pos)
+                        set_cursor(*pos)
                         self.last_set = pos
             time.sleep(1 / 120)
 

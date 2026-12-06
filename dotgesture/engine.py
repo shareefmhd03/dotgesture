@@ -392,7 +392,9 @@ class Engine:
                     # two-finger pose pass close to the thumb and read as a pinch.
                     in_scroll = bool(dispatcher.active) and dispatcher.active["m"].get("action") == "scroll"
                     # two hands: pinch both to zoom, L with both for a screenshot
-                    two.update(now, raw, raw2, pinch_pt, pinch_pt2, not self.paused)
+                    two.update(now, raw, raw2, pinch_pt, pinch_pt2, not self.paused,
+                               builtin.p_idx if lm is not None else None,
+                               builtin2.p_idx if second_hand else None, s["pinch_off"])
                     click_ok = (not self.paused and not in_scroll and not two.busy
                                 and now >= pointer_block_until - 0.1)
                     # Second hand in view: a pinch waits a little longer before clicking, so

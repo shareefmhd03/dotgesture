@@ -273,6 +273,7 @@ class FastMouse:
         self.log = log
         self.g = None          # gesture currently holding a button
         self.cand, self.on, self.off = None, 0, 0
+        self.lost = 0
         self.down = self.frozen = False
         self.button = self.mode = None
         self.t = 0.0
@@ -328,8 +329,18 @@ class FastMouse:
             if not allowed:
                 self.release(glide)
                 return
-            if raw == self.g:
+            # A held pinch flickers: the index curls further and the frame reads as a fist,
+            # or the hand is missed for a frame or two. While dragging, that's still the
+            # pinch as long as the thumb and index fingertip stay together.
+            touching = (raw == self.g or (not self.frozen and self.g == "pinch" and raw in (None, "fist")
+                                          and (p_idx is None or p_idx < s["pinch_off"] * 1.15)))
+            if touching and raw != self.g:
+                self.lost = self.lost + 1 if p_idx is None else 0
+                touching = self.lost <= 8       # hand gone ~0.4 s: let go
+            if touching:
                 self.off = 0
+                if raw == self.g:
+                    self.lost = 0
             else:
                 self.off += 1
                 # a drag (e.g. selecting text) survives a one-frame dropout; a click lets go at once
@@ -376,6 +387,7 @@ class FastMouse:
         x, y = cursor_pos()
         self.last_click = (now, raw, x, y, anchor)
         self.g, self.t, self.anchor0, self.off = raw, now, anchor, 0
+        self.lost = 0
         self.frozen = True
         if self.mode in ("click", "double"):
             (pyautogui.doubleClick if self.mode == "double" else pyautogui.click)(button=self.button)
@@ -777,9 +789,10 @@ class TwoHands:
         self.last_shot = -10.0
         self.busy = False
 
-    def update(self, now, raw1, raw2, p1, p2, allowed=True):
+    def update(self, now, raw1, raw2, p1, p2, allowed=True, d1=None, d2=None, pinch_off=0.44):
         """raw1/raw2: main / second hand pose (raw2 None when there's no second hand);
-        p1/p2: the two pinch points (thumb-index midpoints) in frame coordinates."""
+        p1/p2: the two pinch points (thumb-index midpoints) in frame coordinates;
+        d1/d2: each hand's thumb-index distance (None when that hand isn't seen)."""
         # (no zoom while snipping: dragging out the area must not turn into Ctrl+wheel)
         pinching = (allowed and raw1 == "pinch" and raw2 == "pinch" and p1 and p2
                     and now - self.last_shot >= self.SNIP_S)
@@ -792,7 +805,11 @@ class TwoHands:
                 self.ref = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
                 self.log("Two-hand pinch: move hands apart to zoom in, together to zoom out")
         else:
-            if pinching:
+            # Once zooming, a hand whose pinch reads as a fist for a frame (fingers curling)
+            # still counts: what matters is that thumb and index stay together.
+            held = (allowed and p1 and p2 and d1 is not None and d2 is not None
+                    and d1 < pinch_off * 1.15 and d2 < pinch_off * 1.15)
+            if pinching or held:
                 self.off = 0
                 d = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
                 if self.ref and d > 1e-3:

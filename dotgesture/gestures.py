@@ -236,6 +236,13 @@ class BuiltinClassifier:
         # finger must reach out from the palm to meet the thumb. Right-click is the
         # costliest mistake (a menu pops up), so it has to close further to start.
         mid_close = mid_reach and p_mid < (pinch_off if self.pinching_mid else pinch_on * 0.85)
+        if wl and mid_close:
+            # Pointing with the thumb tucked over the curled middle finger looked like a
+            # middle pinch (right-click). Measured: a pointing middle finger bends to about
+            # -0.5 (1 = straight). Same rule as the index pinch: start only with the middle
+            # finger a little open, then hold however far it folds.
+            mbend = _cos(wl[9], wl[10], wl[11], wl[12])
+            mid_close = mbend > (-0.3 if self.pinching_mid else 0.05)
         touching = idx_close
         if wl and idx_close:
             # In a fist the thumb often rests right on the curled index fingertip, which

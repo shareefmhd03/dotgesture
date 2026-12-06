@@ -258,7 +258,7 @@ class Engine:
                                 two_mode = False
                         else:
                             res = landmarker.detect_for_video(img, ts)
-                            if res.hand_landmarks and now - two_check > 0.5:
+                            if res.hand_landmarks and now - two_check > 0.3:
                                 two_check = now
                                 res2 = landmarker2.detect_for_video(img, ts)
                                 if len(res2.hand_landmarks) >= 2:
@@ -411,6 +411,7 @@ class Engine:
                     self.status["switch_gesture"] = ",".join(sw_gs) or None
                     switcher.update(now, sw_g, stab.current, stab.since, raw, anchor,
                                     not self.paused and fast.g is None and not grab.active
+                                    and not second_hand and not two.busy   # two-hand gestures
                                     and now - grab.ended > 1.0
                                     and (switcher.open or now - cursor_t >= 0.6))
                     if switcher.open:

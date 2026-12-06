@@ -759,7 +759,8 @@ class TwoHands:
     ZOOM_STEP = 0.07      # change in log(distance between hands) per zoom notch
     ZOOM_NOISE = 0.004    # smaller per-frame changes are hand shake
     END_FRAMES = 3        # frames without the two-hand pinch that end the zoom
-    SHOT_HOLD = 0.5       # s both L's must be held
+    SHOT_HOLD = 0.4       # s both L's must be held
+    SHOT_GRACE = 0.3      # s a misread (one hand briefly not read as L) may last
     SHOT_GAP = 2.0        # s before another screenshot can be taken
 
     def __init__(self, log):
@@ -770,6 +771,7 @@ class TwoHands:
         self.acc = 0.0
         self.notches = 0
         self.l_since = None
+        self.l_last = -10.0
         self.shot_ready = True
         self.last_shot = -10.0
         self.busy = False
@@ -804,19 +806,23 @@ class TwoHands:
                 if self.off >= self.END_FRAMES or not allowed:
                     self.stop()
         # ---- screenshot
+        # Both hands in an L. Moving fingers flicker (an L reads as "point" for a frame, or
+        # the second hand is missed), so short gaps don't restart the count.
         both_l = allowed and raw1 == "L" and raw2 == "L"
-        if not both_l:
+        if both_l:
+            self.l_last = now
+            if self.l_since is None:
+                self.l_since = now
+        elif now - self.l_last > self.SHOT_GRACE:
             self.l_since = None
-            if raw1 != "L" or raw2 != "L":
-                self.shot_ready = True        # hands left the pose: may shoot again
-        elif self.l_since is None:
-            self.l_since = now
-        elif (self.shot_ready and now - self.l_since >= self.SHOT_HOLD
-              and now - self.last_shot >= self.SHOT_GAP):
+            self.shot_ready = True            # hands left the pose: may shoot again
+        if (both_l and self.l_since is not None and self.shot_ready
+                and now - self.l_since >= self.SHOT_HOLD and now - self.last_shot >= self.SHOT_GAP):
             pyautogui.hotkey("win", "shift", "s")
             self.shot_ready, self.last_shot = False, now
             self.log("Two-hand L → screenshot (Win+Shift+S)")
-        self.busy = self.zooming or raw2 in ("pinch", "L")
+        # held off for the main hand: zooming, the second hand posing, or the L's flickering
+        self.busy = self.zooming or raw2 in ("pinch", "L") or now - self.l_last <= self.SHOT_GRACE
 
     def stop(self):
         if self.zooming:

@@ -92,7 +92,7 @@ class Engine:
         self.frame_lock = threading.Lock()
         self.status = {"gesture": "-", "app": "-", "fps": 0.0, "hand": False, "custom_dist": None}
         self.logs = deque(maxlen=200)
-        self.trace = deque(maxlen=400)   # last ~20 s of per-frame readings, for diagnostics
+        self.trace = deque(maxlen=1200)  # last ~60 s of per-frame readings, for diagnostics
         self.log_count = 0
         self.want_preview = True     # GUI turns this off while its window is hidden
         self.recording = None        # dict while teaching a gesture
@@ -356,10 +356,11 @@ class Engine:
                             dispatcher.end(now)
                         else:
                             m = mappings.get(g)
-                            if g in ("thumbs_up", "thumbs_down") and now - cursor_t < 0.6:
+                            if g in ("thumbs_up", "thumbs_down", "fist") and now - cursor_t < 0.6:
                                 # Pointing with the finger toward the camera can read as a
-                                # thumb up (the finger looks folded). While you are moving the
-                                # cursor, or just were, it is that, not a volume request.
+                                # thumb up, and a pinch held closed turns into a fist. While
+                                # you are moving the cursor or clicking, or just were, those
+                                # aren't volume or play/pause requests.
                                 m = None
                             if (m and m.get("action") == "app_switch") or switcher.open                                     or g == switcher.suppress or grab.active or g == grab.suppress:
                                 m = None   # the app switcher / window grab (below) handle these

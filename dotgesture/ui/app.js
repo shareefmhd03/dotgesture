@@ -32,6 +32,7 @@ const ACTIONS = [
   ["hotkey", "Press keys", "A shortcut or media key"],
   ["mouse", "Mouse click", "Click, double-click or drag"],
   ["scroll", "Scroll", "Move your hand up or down"],
+  ["app_switch", "Switch apps", "Like Alt+Tab: move left / right, let go"],
   ["launch", "Open something", "An app, website, file or folder"],
   ["type", "Type text", "Types words for you"],
   ["key_hold", "Hold a key", "Keeps a key down while held"],
@@ -39,7 +40,7 @@ const ACTIONS = [
   ["none", "Nothing", "Switches this gesture off"],
 ];
 const ACTION_LABEL = Object.fromEntries(ACTIONS.map(([k, l]) => [k, l]));
-const CONTINUOUS = ["mouse", "scroll", "key_hold"];
+const CONTINUOUS = ["mouse", "scroll", "key_hold", "app_switch"];
 const MOUSE = [["left:click_drag", "Left click (hold to drag)"], ["left:click", "Left click"], ["left:double", "Double-click"],
   ["right:click", "Right click"], ["middle:click", "Middle click"], ["left:drag", "Drag (button held)"]];
 const KEY_NAMES = { volumeup: "Volume up", volumedown: "Volume down", volumemute: "Mute", playpause: "Play / pause",
@@ -68,6 +69,7 @@ function describe(m) {
   if (a === "key_hold") return "Hold " + prettyKeys(v);
   if (a === "mouse") return (MOUSE.find(([k]) => k === (v || "left:click")) || [, v])[1];
   if (a === "scroll") return "Scroll — move hand up / down";
+  if (a === "app_switch") return "Switch apps — move left / right, let go";
   if (a === "type") return `Type “${v}”`;
   if (a === "launch") return "Open " + (m.label || v.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || v);
   return ACTION_LABEL[a] || a;
@@ -437,6 +439,8 @@ function buildDetail() {
     $("edVal").oninput = () => { if ($("edVal").value.trim()) ed.picked = null; showPicked(); };
     $("edPickApp").onclick = () => openPicker((app) => { ed.picked = { label: app.name, value: app.target }; $("edVal").value = ""; showPicked(); });
     showPicked();
+  } else if (a === "app_switch") {
+    d.innerHTML = `<p class="hint">Show the gesture: the app switcher opens on your previous app. Move your hand left or right to pick another app, then drop the gesture to switch to it. A quick show-and-drop switches straight back to the last app.</p>`;
   } else if (a === "scroll") {
     d.innerHTML = `<p class="hint">While you hold the gesture, move your hand up or down to scroll.</p>`;
   } else if (a === "pause") {

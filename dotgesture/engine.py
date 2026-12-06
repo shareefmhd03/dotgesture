@@ -297,7 +297,8 @@ class Engine:
                             dispatcher.end(now)
                         else:
                             m = mappings.get(g)
-                            if g in ("thumbs_up", "thumbs_down") and now - cursor_t < 0.6:
+                            if ((g in ("thumbs_up", "thumbs_down") or (m and m.get("action") == "app_switch"))
+                                    and now - cursor_t < 0.6):
                                 # Pointing with the finger toward the camera can read as a
                                 # thumb up (the finger looks folded). While you are moving the
                                 # cursor, or just were, it is that, not a volume request.
@@ -345,7 +346,8 @@ class Engine:
                         pointer_seen = now
                     want_frames = want_frames + 1 if want else 0
                     in_grace = lm is not None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000
-                    scrolling = bool(dispatcher.active) and dispatcher.active["m"].get("action") == "scroll"
+                    # (the app switcher also holds the cursor still: the hand is choosing an app)
+                    scrolling = bool(dispatcher.active) and dispatcher.active["m"].get("action") in ("scroll", "app_switch")
                     if scrolling:
                         pointer_block_until = now + 0.5   # hand going to rest after scrolling
                     engaged = vanchor is not None

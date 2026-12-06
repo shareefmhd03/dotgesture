@@ -457,6 +457,10 @@ class Dispatcher:
             elif a == "type" and v:
                 type_text(v)
             elif a == "launch" and v:
+                from . import winfocus
+                if winfocus.focus_existing(v):   # already open: switch to it, don't open another
+                    self.log(f"{m['gesture']} → switched to {m.get('label') or v}")
+                    return
                 os.startfile(v)
             elif a == "pause":
                 self.on_pause()
@@ -468,7 +472,7 @@ class Dispatcher:
 
     def _continuous(self, m):
         a = m.get("action")
-        if a in ("scroll", "key_hold"):
+        if a in ("scroll", "key_hold", "app_switch"):
             return True
         if a == "mouse":
             return _parse_mouse(m.get("value"))[1] in ("drag", "click_drag")
@@ -493,6 +497,13 @@ class Dispatcher:
             st["down"] = True
         elif a == "scroll":
             self.log(f"{m['gesture']} → scroll mode")
+        elif a == "app_switch":
+            # Like holding Alt and tapping Tab: the switcher opens on the previous app.
+            # Moving the hand left/right steps through the apps; letting go switches.
+            pyautogui.keyDown("alt")
+            pyautogui.press("tab")
+            st["down"], st["steps"] = True, 0
+            self.log(f"{m['gesture']} → app switcher (move left/right, let go to switch)")
         elif not self._continuous(m) and m.get("trigger", "tap") == "repeat":
             # Repeating actions (volume) wait for the pose to be held a moment: a hand
             # lifting into view passes through thumb-up shapes for a frame or two.
@@ -510,6 +521,14 @@ class Dispatcher:
         held = t - st["t0"]
         if a == "scroll" and anchor and st["anchor"]:
             self._scroll(st, t, anchor, s)
+        elif a == "app_switch" and anchor and st["anchor"]:
+            # One app per APP_STEP of hand movement sideways (camera view is mirrored, so
+            # hand right = next app to the right in the switcher).
+            want = int((anchor[0] - st["anchor"][0]) / self.APP_STEP)
+            while st["steps"] < want:
+                pyautogui.press("tab"); st["steps"] += 1
+            while st["steps"] > want:
+                pyautogui.hotkey("shift", "tab"); st["steps"] -= 1
         elif a == "mouse" and _parse_mouse(m.get("value"))[1] == "click_drag":
             if not st["down"] and held * 1000 >= s["drag_hold_ms"]:
                 pyautogui.mouseDown(button=_parse_mouse(m.get("value"))[0])
@@ -524,6 +543,7 @@ class Dispatcher:
                 self.run_once(m)
         st["last"] = t
 
+    APP_STEP = 0.07         # frame widths of sideways hand movement per app in the switcher
     REPEAT_FIRST = 0.8      # s a repeating gesture must be held before its first step
     SCROLL_REST_R = 0.008   # hand moves smaller than this (frame heights) don't scroll
     SCROLL_EDGE = 0.15      # this far from where scrolling began: keep scrolling
@@ -580,6 +600,9 @@ class Dispatcher:
         if a == "key_hold" and st["down"]:
             for k in reversed(_keys(m.get("value", ""))):
                 pyautogui.keyUp(k)
+        elif a == "app_switch" and st["down"]:
+            pyautogui.keyUp("alt")
+            self.log(f"{m['gesture']} → switched app")
         elif a == "mouse":
             button, mode = _parse_mouse(m.get("value"))
             if st["down"]:

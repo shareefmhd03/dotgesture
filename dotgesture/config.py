@@ -51,7 +51,7 @@ GESTURE_HELP = {
 }
 
 TRIGGERS = ["tap", "hold", "repeat"]
-ACTION_TYPES = ["hotkey", "key_hold", "mouse", "scroll", "type", "launch", "pause", "none"]
+ACTION_TYPES = ["hotkey", "key_hold", "mouse", "scroll", "app_switch", "type", "launch", "pause", "none"]
 
 DEFAULT_CONFIG = {
     "settings": {
@@ -100,6 +100,7 @@ DEFAULT_CONFIG = {
             {"gesture": "swipe_up", "trigger": "tap", "action": "hotkey", "value": "win+tab"},
             {"gesture": "swipe_down", "trigger": "tap", "action": "hotkey", "value": "win+d"},
             {"gesture": "rock", "trigger": "hold", "action": "hotkey", "value": "win+shift+s"},
+            {"gesture": "love", "trigger": "tap", "action": "app_switch", "value": ""},
             {"gesture": "call", "trigger": "hold", "action": "pause", "value": "", "hold_ms": 1500},
         ],
         "chrome.exe": [

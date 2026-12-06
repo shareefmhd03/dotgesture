@@ -605,7 +605,7 @@ class AppSwitcher:
     STEP = 0.06        # frame widths of sideways hand movement per app
     FIST_FRAMES = 2    # frames of fist that pick the app
     LOST_S = 0.6       # hand out of view this long: cancel
-    CALM = 0.25        # frame widths/s: slower than this counts as holding still
+    STILL_R = 0.05     # frame widths: staying within this of where the hold began is "still"
 
     def __init__(self, log):
         self.log = log
@@ -613,8 +613,7 @@ class AppSwitcher:
         self.suppress = None    # the fist that picked an app must not also run its own action
         self.x0 = self.steps = self.fist = 0
         self.seen = 0.0
-        self.calm_since = None
-        self.last = None        # (time, x, y) of the previous frame's palm
+        self.hold = None        # (time, x, y) where the still open hand began
 
     def update(self, now, gesture, current, since, raw, anchor, allowed):
         """gesture: the pose that opens it (None = feature off); current/since: the steady
@@ -622,23 +621,21 @@ class AppSwitcher:
         if self.suppress and raw != self.suppress and current != self.suppress:
             self.suppress = None
         if not self.open:
-            # It opens on a *still* open hand: one that moves (starting a swipe) resets it.
-            if anchor is None or current != gesture:
-                self.calm_since, self.last = None, None
+            # It opens on an open hand held roughly still; one that travels (a swipe)
+            # starts the count again. A relaxed open hand often reads with the thumb
+            # tucked ("four"), so that counts as open too.
+            poses = (gesture, "four") if gesture == "open_palm" else (gesture,)
+            if anchor is None or current not in poses or raw not in poses + (None,):
+                if anchor is None or current not in poses:
+                    self.hold = None
                 return
-            if self.last is not None:
-                v = math.hypot(anchor[0] - self.last[1], anchor[1] - self.last[2]) / max(now - self.last[0], 1e-3)
-                if v > self.CALM:
-                    self.calm_since = None
-                elif self.calm_since is None:
-                    self.calm_since = now
-            self.last = (now, anchor[0], anchor[1])
-            if (allowed and gesture and self.calm_since is not None
-                    and now - self.calm_since >= self.HOLD_S):
+            if self.hold is None or math.hypot(anchor[0] - self.hold[1], anchor[1] - self.hold[2]) > self.STILL_R:
+                self.hold = (now, anchor[0], anchor[1])
+            if allowed and gesture and now - self.hold[0] >= self.HOLD_S:
                 pyautogui.keyDown("alt")
                 pyautogui.press("tab")
                 self.open, self.x0, self.steps, self.fist, self.seen = True, anchor[0], 0, 0, now
-                self.calm_since = self.last = None
+                self.hold = None
                 self.log("App switcher: slide left/right, make a fist to pick")
             return
         if not allowed:
@@ -673,3 +670,74 @@ class AppSwitcher:
             pyautogui.keyUp("alt")
             self.open = False
             self.log("App switcher: cancelled")
+
+
+HTCAPTION = 2
+WM_NCHITTEST = 0x0084
+
+
+def title_bar_at(x, y):
+    """True when screen point (x, y) is on a window's title bar (where a mouse drag moves it)."""
+    try:
+        hwnd = user32.WindowFromPoint(wintypes.POINT(x, y))
+        if not hwnd:
+            return False
+        root = user32.GetAncestor(hwnd, 2) or hwnd           # GA_ROOT
+        res = ctypes.c_size_t(0)
+        lp = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+        ok = user32.SendMessageTimeoutW(root, WM_NCHITTEST, 0, lp, 0x0002, 60, ctypes.byref(res))
+        return bool(ok) and res.value == HTCAPTION
+    except Exception:
+        return False
+
+
+class WindowGrab:
+    """Grab a window by its title bar with the whole hand.
+
+    Point at the title bar, close the hand into a fist: the left button goes down there.
+    The fist then carries the window (the cursor follows the knuckles), and opening the
+    hand drops it. A fist anywhere else is left alone (it's play/pause)."""
+
+    FIST_FRAMES = 2      # frames of fist that grab
+    OPEN_FRAMES = 3      # frames of a non-fist pose that drop (a fist flickers now and then)
+    LOST_S = 0.4         # hand out of view this long: drop
+    POINT_RECENT = 0.8   # s: the fist must come right after pointing at the title bar
+
+    def __init__(self, log):
+        self.log = log
+        self.active = False
+        self.fist = self.other = 0
+        self.seen = 0.0
+        self.ended = -10.0
+        self.suppress = None    # the grabbing fist must not also play/pause
+
+    def update(self, now, raw, hand, cursor_t, allowed, over_title):
+        """over_title: callable, checked only when a grab could start."""
+        if self.suppress and raw != self.suppress:
+            self.suppress = None
+        if not self.active:
+            self.fist = self.fist + 1 if raw == "fist" else 0
+            if (allowed and self.fist >= self.FIST_FRAMES
+                    and now - cursor_t < self.POINT_RECENT and over_title()):
+                pyautogui.mouseDown(button="left")
+                self.active, self.other, self.seen, self.suppress = True, 0, now, "fist"
+                self.log("fist → grabbed window (open your hand to drop)")
+            return
+        if not allowed:
+            self.drop(now)
+            return
+        if not hand:
+            if now - self.seen > self.LOST_S:
+                self.drop(now)
+            return
+        self.seen = now
+        self.other = 0 if raw == "fist" else self.other + 1
+        if self.other >= self.OPEN_FRAMES:
+            self.drop(now)
+
+    def drop(self, now=None):
+        if self.active:
+            pyautogui.mouseUp(button="left")
+            self.active, self.fist = False, 0
+            self.ended = now if now is not None else self.ended
+            self.log("open hand → dropped window")

@@ -31,6 +31,7 @@ To build from a fresh clone: `py -3.14 -m venv .venv`, then `.venv\Scripts\pip i
 - **Click:** a quick thumb-and-index pinch. **Drag:** pinch and hold, move, then release. **Right-click:** pinch thumb to middle finger.
 - **Scroll:** show a peace sign, then move your hand up or down. The further you move, the faster it scrolls.
 - **Switch apps:** hold your open hand (all five fingers) still for half a second: every open app is shown, with your previous app selected. Slide your hand left or right to move the selection, then make a fist to switch to it. Take your hand out of view to cancel. A quick sweep of the open hand is still a swipe (Back/Forward).
+- **Move a window:** point at its title bar, then close your whole hand into a fist: that grabs the window. Move your fist to carry it, open your hand to drop it. A fist anywhere else is play/pause as before.
 - **Pause everything:** hold the shaka/"call me" hand for 1 second. Do it again to resume, or use the Pause button.
 - The full default list is in REVIEW.md, and everything can be changed on the **Gestures** screen: click a gesture to change what it does, or **+ Add**. **Try it** runs the action after 2 s so you can check it first.
 

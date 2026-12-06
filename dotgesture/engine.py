@@ -177,6 +177,7 @@ class Engine:
         cursor_t = -1.0     # last time the cursor was following the hand
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         switcher = actions.AppSwitcher(self.log)
+        grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
         fw = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640
@@ -303,8 +304,8 @@ class Engine:
                                 # thumb up (the finger looks folded). While you are moving the
                                 # cursor, or just were, it is that, not a volume request.
                                 m = None
-                            if (m and m.get("action") == "app_switch") or switcher.open                                     or g == switcher.suppress:
-                                m = None   # the app switcher (below) handles these poses
+                            if (m and m.get("action") == "app_switch") or switcher.open                                     or g == switcher.suppress or grab.active or g == grab.suppress:
+                                m = None   # the app switcher / window grab (below) handle these
                             if (m and m.get("action") not in ("none", "mouse")  # mouse: fast path below
                                     and (not self.paused or m.get("action") == "pause")):
                                 dispatcher.start(m, now, anchor)
@@ -331,12 +332,21 @@ class Engine:
                     # app switcher: hold the open hand, slide, fist picks ---------------
                     sw_g = next((g for g, m in mappings.items() if m.get("action") == "app_switch"), None)
                     switcher.update(now, sw_g, stab.current, stab.since, raw, anchor,
-                                    not self.paused and fast.g is None
+                                    not self.paused and fast.g is None and not grab.active
+                                    and now - grab.ended > 1.0
                                     and (switcher.open or now - cursor_t >= 0.6))
                     if switcher.open:
                         swipe._reset()   # sliding to choose an app isn't a swipe
 
-                    if not self.paused and not switcher.open:
+                    # window grab: point at a title bar, fist grabs, open hand drops ----
+                    grab.update(now, raw, lm is not None, cursor_t,
+                                not self.paused and fast.g is None and not switcher.open
+                                and s["pointer_enabled"],
+                                lambda: actions.title_bar_at(*actions.cursor_pos()))
+                    if grab.active or now - grab.ended < 0.6:
+                        swipe._reset()   # opening the hand to drop isn't a swipe
+
+                    if not self.paused and not switcher.open and not grab.active                             and now - grab.ended >= 0.6:
                         sname = swipe.update(anchor, raw, s, now)
                         if sname:
                             self.log(f"Detected {sname}")
@@ -350,7 +360,7 @@ class Engine:
                     # for a frame or two keeps the cursor tracking (grace period) instead of
                     # stopping and restarting it.
                     index_up = bool(lm) and builtin.fingers[1]
-                    want = lm is not None and (raw in s["pointer_gestures"] or fast.g is not None
+                    want = lm is not None and (raw in s["pointer_gestures"] or fast.g is not None or grab.active
                                                or (raw is None and index_up))
                     if want:
                         pointer_seen = now
@@ -364,7 +374,7 @@ class Engine:
                     engaged = vanchor is not None
                     # The cursor only *starts* following on a deliberate point: two frames in a
                     # row, hand not swinging, not right after scrolling. A pinch always may.
-                    can_engage = fast.g is not None or (want_frames >= 2 and steady
+                    can_engage = fast.g is not None or grab.active or (want_frames >= 2 and steady
                                                          and now >= pointer_block_until)
                     cursor_on = (s["pointer_enabled"] and not self.paused and not scrolling
                                  and ((engaged and (want or in_grace)) or (want and can_engage)))
@@ -374,7 +384,7 @@ class Engine:
                         # Steer with a blend of the knuckles and the index fingertip, mixed
                         # as movement (not position), so the blend can change without jumps.
                         knuckle, tip = knuckle_anchor(lm), (lm[8][0], lm[8][1])
-                        w = finger_weight(builtin, s) if fast.g is None else 0.0
+                        w = finger_weight(builtin, s) if fast.g is None and not grab.active else 0.0
                         if vanchor is None:
                             vanchor = list(knuckle)
                         else:
@@ -436,6 +446,7 @@ class Engine:
             glide.end()
             dispatcher.end()
             switcher.close()
+            grab.drop()
             landmarker.close()
             cap.release()
             with self.frame_lock:

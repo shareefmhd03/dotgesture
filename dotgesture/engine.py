@@ -173,6 +173,7 @@ class Engine:
         prev_p, closing_until = None, 0.0
         prev_p_frame = None
         scroll_break = 0   # frames in a row the scroll pose has been lost
+        scroll_pinch = 0.0  # when a run of pinch-looking frames began while scrolling
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
@@ -278,6 +279,18 @@ class Engine:
                     self.status["hand"] = lm is not None
 
                     # gesture lifecycle ------------------------------------------------
+                    act = dispatcher.active
+                    if (act and act["m"].get("action") == "scroll" and raw
+                            and raw.startswith("pinch")):
+                        # Two fingers up, moving: the thumb drifts near a fingertip and the
+                        # frame reads as a pinch. While scrolling a short run of those is a
+                        # misread, not a new gesture: it must neither click nor end the
+                        # scroll. A pinch held on (0.3 s) is real and ends scrolling.
+                        scroll_pinch = scroll_pinch or now
+                        if now - scroll_pinch < 0.3:
+                            raw = act["m"]["gesture"]
+                    else:
+                        scroll_pinch = 0.0
                     for kind, g in stab.update(raw, s["stable_frames"], s["release_frames"], now, steady):
                         if kind == "end":
                             dispatcher.end(now)
@@ -298,7 +311,11 @@ class Engine:
                     else:
                         scroll_break = 0
                         dispatcher.update(now, anchor)
-                    fast.update(raw, mappings, anchor, now, s, glide, not self.paused,
+                    # No clicks while scrolling or just after: fingers going into or out of the
+                    # two-finger pose pass close to the thumb and read as a pinch.
+                    in_scroll = bool(dispatcher.active) and dispatcher.active["m"].get("action") == "scroll"
+                    click_ok = not self.paused and not in_scroll and now >= pointer_block_until - 0.1
+                    fast.update(raw, mappings, anchor, now, s, glide, click_ok,
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
 

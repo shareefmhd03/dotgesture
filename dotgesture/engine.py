@@ -201,6 +201,7 @@ class Engine:
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         switcher = actions.AppSwitcher(self.log)
         desk = actions.DesktopSlide(self.log)
+        swipe2 = SwipeDetector()   # two fingers (peace) sideways: Back / Forward
         grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
@@ -449,6 +450,14 @@ class Engine:
 
                     if not self.paused and not switcher.open and not grab.active                             and now - grab.ended >= 0.6:
                         sname = swipe.update(anchor, raw, s, now)
+                        # Two-finger sideways swipe. The peace sign is also the scroll pose,
+                        # but scrolling follows up/down movement only: a fast, straight
+                        # sideways move is a swipe, and what it scrolled on the way is dropped.
+                        s2 = swipe2.update(anchor, raw, dict(s, swipe_gestures=["peace"],
+                                                             swipe_distance=s.get("swipe2_distance", 0.15)), now)
+                        if s2 in ("swipe_left", "swipe_right") and not sname:
+                            sname = s2.replace("swipe_", "swipe2_")
+                            dispatcher.hold_scroll()
                         if sname:
                             self.log(f"Detected {sname}")
                             m = mappings.get(sname)

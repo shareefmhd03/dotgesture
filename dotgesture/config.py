@@ -25,7 +25,7 @@ BUILTIN_GESTURES = [
     "point", "L", "pinch", "pinch_middle", "ok", "peace", "three", "four",
     "open_palm", "fist", "thumbs_up", "thumbs_down", "rock", "call", "love", "pinky",
 ]
-SWIPES = ["swipe_left", "swipe_right", "swipe_up", "swipe_down"]
+SWIPES = ["swipe_left", "swipe_right", "swipe_up", "swipe_down", "swipe2_left", "swipe2_right"]
 
 GESTURE_HELP = {
     "point": "Index finger up, others curled",
@@ -48,6 +48,8 @@ GESTURE_HELP = {
     "swipe_right": "Fast move right with an open hand",
     "swipe_up": "Fast move up with an open hand",
     "swipe_down": "Fast move down with an open hand",
+    "swipe2_left": "Fast move left with two fingers up (peace sign)",
+    "swipe2_right": "Fast move right with two fingers up (peace sign)",
 }
 
 TRIGGERS = ["tap", "hold", "repeat"]
@@ -100,6 +102,10 @@ DEFAULT_CONFIG = {
             {"gesture": "swipe_right", "trigger": "tap", "action": "hotkey", "value": "alt+right"},
             {"gesture": "swipe_up", "trigger": "tap", "action": "hotkey", "value": "win+tab"},
             {"gesture": "swipe_down", "trigger": "tap", "action": "hotkey", "value": "win+d"},
+            # two-finger swipe = Back / Forward in browsers and Explorer, touchpad style
+            # (the page follows the fingers: sliding right brings back the previous page)
+            {"gesture": "swipe2_right", "trigger": "tap", "action": "hotkey", "value": "alt+left"},
+            {"gesture": "swipe2_left", "trigger": "tap", "action": "hotkey", "value": "alt+right"},
             {"gesture": "rock", "trigger": "hold", "action": "hotkey", "value": "win+shift+s"},
             {"gesture": "open_palm", "trigger": "tap", "action": "app_switch", "value": ""},
             {"gesture": "call", "trigger": "hold", "action": "pause", "value": "", "hold_ms": 1500},

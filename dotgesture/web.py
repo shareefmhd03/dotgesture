@@ -49,6 +49,7 @@ GESTURE_NAMES = {
     "open_palm": "Open hand", "fist": "Fist", "thumbs_up": "Thumbs up", "thumbs_down": "Thumbs down",
     "rock": "Rock", "call": "Shaka", "love": "I love you", "pinky": "Pinky up",
     "swipe_left": "Swipe left", "swipe_right": "Swipe right", "swipe_up": "Swipe up", "swipe_down": "Swipe down",
+    "swipe2_left": "Two-finger swipe left", "swipe2_right": "Two-finger swipe right",
 }
 
 _apps_cache = None

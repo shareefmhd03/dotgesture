@@ -263,9 +263,11 @@ class BuiltinClassifier:
             if wl and max(self.bends) > 0.2:  # a finger half open: not a clean thumbs up/down
                 return None
             dy = (lm[4][1] - lm[2][1]) / size
-            if dy < -0.35:
+            # The thumb must stand clearly up (or down): a relaxed fist resting on its side
+            # with the thumb loosely out is the commonest idle hand, and isn't a request.
+            if dy < -0.5:
                 return "thumbs_up"
-            if dy > 0.35:
+            if dy > 0.5:
                 return "thumbs_down"
             return None
         return PATTERNS.get(key)

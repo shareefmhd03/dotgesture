@@ -524,7 +524,7 @@ class Dispatcher:
                 self.run_once(m)
         st["last"] = t
 
-    REPEAT_FIRST = 0.4      # s a repeating gesture must be held before its first step
+    REPEAT_FIRST = 0.8      # s a repeating gesture must be held before its first step
     SCROLL_REST_R = 0.008   # hand moves smaller than this (frame heights) don't scroll
     SCROLL_EDGE = 0.15      # this far from where scrolling began: keep scrolling
     SCROLL_DELAY = 0.15     # s scroll output is held back (see hold_scroll)

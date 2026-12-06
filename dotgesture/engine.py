@@ -174,6 +174,7 @@ class Engine:
         prev_p_frame = None
         scroll_break = 0   # frames in a row the scroll pose has been lost
         scroll_pinch = 0.0  # when a run of pinch-looking frames began while scrolling
+        cursor_t = -1.0     # last time the cursor was following the hand
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
@@ -296,6 +297,11 @@ class Engine:
                             dispatcher.end(now)
                         else:
                             m = mappings.get(g)
+                            if g in ("thumbs_up", "thumbs_down") and now - cursor_t < 0.6:
+                                # Pointing with the finger toward the camera can read as a
+                                # thumb up (the finger looks folded). While you are moving the
+                                # cursor, or just were, it is that, not a volume request.
+                                m = None
                             if (m and m.get("action") not in ("none", "mouse")  # mouse: fast path below
                                     and (not self.paused or m.get("action") == "pause")):
                                 dispatcher.start(m, now, anchor)
@@ -350,6 +356,7 @@ class Engine:
                     cursor_on = (s["pointer_enabled"] and not self.paused and not scrolling
                                  and ((engaged and (want or in_grace)) or (want and can_engage)))
                     if cursor_on:
+                        cursor_t = now
                         glide.begin()
                         # Steer with a blend of the knuckles and the index fingertip, mixed
                         # as movement (not position), so the blend can change without jumps.

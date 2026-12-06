@@ -20,8 +20,8 @@ except Exception:
 
 import psutil
 
-from . import control, web
-from .config import APP_DIR, Config
+from . import control, tray, web
+from .config import APP_DIR, RES_DIR, Config
 from .engine import Engine
 
 TITLE = "DotGesture"
@@ -82,10 +82,11 @@ def bring_forward(hwnd):
 
 
 class App:
-    def __init__(self, hidden=False):
+    def __init__(self, show=False, announce=False):
+        """show: open the window at start (normally it starts in the tray only).
+        announce: say where it went (started by hand, not by DotDeck or at sign-in)."""
         self.cfg = Config()
         self.engine = Engine(self.cfg)
-        self.standalone = not hidden   # opened by the user: quitting the window quits DotGesture
         self.root = tk.Tk()
         self.root.title(TITLE + " engine")
         self.root.withdraw()
@@ -98,11 +99,17 @@ class App:
         self._last_cmd = self._last_pub = self._last_win = 0.0
         self._closing = False
         self._build_badge()
+        # Lives in the system tray; the window is opened from there (or DotDeck) when wanted.
+        self.tray = tray.Tray(os.path.join(RES_DIR, "assets", "app.ico"),
+                              lambda: (self.engine.paused, self.engine.running))
         if self.cfg.settings.get("auto_start", True):
             self.engine.start()
         self.engine.log(f"Window address: http://127.0.0.1:{self.server.port}/")
-        if not hidden:
+        if show:
             self.open_window()
+        elif announce:
+            self.tray.notify("DotGesture is running",
+                             "It's in the system tray. Click its icon to open the window.")
         self.root.after(100, self.tick)
 
     # ---- the window ------------------------------------------------------------------
@@ -135,12 +142,7 @@ class App:
         alive = bool(find_window()) or (self.edge is not None and self.edge.poll() is None)
         if alive:
             self.window_seen = time.time()
-        self.window_open = alive
-        # Standalone: closing the window quits DotGesture (after a grace period, so Edge
-        # handing the window over to an already-running copy isn't mistaken for a close).
-        if self.standalone and self.tracked and not alive and time.time() - self.window_seen > 4:
-            self.engine.log("Window closed: quitting")
-            self.close()
+        self.window_open = alive   # closing the window only hides DotGesture: it stays in the tray
 
     # ---- pause badge -------------------------------------------------------------------
     def _build_badge(self):
@@ -169,14 +171,13 @@ class App:
             self.badge.withdraw()
 
     # ---- DotDeck channel ---------------------------------------------------------------
-    def _handle_command(self, word):
+    def _handle_command(self, word, source="dashboard"):
         e = self.engine
         if word == "dump":   # write the last few seconds of what the camera saw (diagnostics)
             e.dump_trace()
         elif word == "show":
             self.open_window()
         elif word == "hide":
-            self.standalone = False  # the dashboard is in charge now: keep running without a window
             self.close_window()
         elif word in ("pause", "resume", "toggle_pause"):
             if word == "toggle_pause" or (word == "pause") != e.paused:
@@ -190,7 +191,7 @@ class App:
         elif word == "quit":
             self.close()
             return
-        if word:
+        if word and source != "tray":
             e.log(f"Command from dashboard: {word}")
 
     def _publish(self):
@@ -206,6 +207,10 @@ class App:
         if self._closing:
             return
         t = time.time()
+        while not self.tray.commands.empty():     # chosen from the tray icon
+            self._handle_command(self.tray.commands.get_nowait(), source="tray")
+            if self._closing:
+                return
         if t - self._last_cmd >= 0.25:
             self._last_cmd = t
             word = control.take_command()
@@ -221,6 +226,9 @@ class App:
         if t - self._last_pub >= 1:
             self._last_pub = t
             self._publish()
+        e = self.engine
+        self.tray.set_tip("DotGesture · " + ("camera off" if not e.running else
+                                             "paused" if e.paused else "watching"))
         if self.engine.paused != self._was_paused:
             self._was_paused = self.engine.paused
             self._show_badge(self._was_paused)
@@ -230,6 +238,7 @@ class App:
         if self._closing:
             return
         self._closing = True
+        self.tray.close()
         self.close_window()
         self.engine.stop()
         try:
@@ -244,9 +253,10 @@ class App:
 
 
 def main():
-    hidden = "--hidden" in sys.argv
-    if control.running_instance():  # already open (e.g. from DotDeck): bring it forward instead
-        if not hidden:
+    # --show: open the window too. --hidden (DotDeck, sign-in): start quietly in the tray.
+    show, quiet = "--show" in sys.argv, "--hidden" in sys.argv
+    if control.running_instance():  # already running: opening it again shows the window
+        if not quiet:
             control.send_command("show")
         return
-    App(hidden=hidden).run()
+    App(show=show, announce=not quiet and not show).run()

@@ -8,10 +8,10 @@ See [REVIEW.md](REVIEW.md) for the market review and why it's designed this way.
 
 Either way works, and they don't conflict. Opening it a second time just brings the open window forward.
 
-- **From the DotDeck dashboard:** open DotDeck and press **Start** on the **Gesture control** card. The card shows whether the camera is watching, the current gesture and which app profile is active. Its buttons are Show window, Hide window, Pause / resume gestures and Camera on / off. **Stop** closes DotGesture and releases the camera. Turn on "Start automatically with DotDeck" to have it ready at sign-in, and "Start without opening the window" to run it in the background.
+- **From the DotDeck dashboard:** open DotDeck and press **Start** on the **Gesture control** card. The card shows whether the camera is watching, the current gesture and which app profile is active. Its buttons are Show window, Hide window, Pause / resume gestures and Camera on / off. **Stop** closes DotGesture and releases the camera. Turn on "Start automatically with DotDeck" to have it ready at sign-in, and "Open the window when it starts" if you want the window as well (by default it starts in the tray).
 - **On its own:** double-click **DotGesture.bat**.
 
-The window is a clean, dark panel shown in a Microsoft Edge app window (no tabs or address bar). It is served by DotGesture itself on `127.0.0.1` with a random key, so other web pages can't control it. Closing the window quits DotGesture when you opened it yourself; when DotDeck started it, DotGesture keeps running in the background. **Quit DotGesture** is at the bottom of the sidebar. Keys 1–5 switch between the screens.
+The window is a clean, dark panel shown in a Microsoft Edge app window (no tabs or address bar). It is served by DotGesture itself on `127.0.0.1` with a random key, so other web pages can't control it. DotGesture starts in the **system tray**, without a window: click its tray icon to open the window, or right-click it for Open, Pause / resume, Camera on / off and Quit. Closing the window keeps DotGesture running in the tray. Windows 11 first puts new tray icons behind the **^** arrow; drag the DotGesture icon onto the taskbar to keep it in view. **Quit DotGesture** is also at the bottom of the window's sidebar. Keys 1–5 switch between the screens.
 
 The first run sets up Python packages, and the first camera start downloads Google's hand model (about 8 MB) into `models/`.
 

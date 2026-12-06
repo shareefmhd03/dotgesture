@@ -9,6 +9,7 @@ datas = [
     (os.path.join(ROOT, "dotgesture", "ui"), os.path.join("dotgesture", "ui")),
     (os.path.join(ROOT, "models", "hand_landmarker.task"), "models"),
     (os.path.join(ROOT, "assets", "icon.png"), "assets"),
+    (os.path.join(ROOT, "assets", "app.ico"), "assets"),
 ]
 datas += collect_data_files("mediapipe", excludes=["**/*.py", "**/testdata/**"])
 binaries = collect_dynamic_libs("mediapipe")

@@ -237,13 +237,12 @@ class BuiltinClassifier:
         # costliest mistake (a menu pops up), so it has to close further to start.
         mid_close = mid_reach and p_mid < (pinch_off if self.pinching_mid else pinch_on * 0.85)
         if wl and idx_close:
-            # In a fist the thumb rests across the curled index (and middle) finger, close
-            # to its tip without touching it. A pinch either keeps the index finger reaching
-            # out, or — folding the finger down onto the thumb — touches the very tip: the
-            # thumb is then nearer the index tip than to any other joint of those fingers.
-            d_tip = _d3(wl[4], wl[8])
-            tip_touch = d_tip < min(_d3(wl[4], wl[j]) for j in (6, 7, 10, 11))
-            idx_close = tip_touch or _cos(wl[5], wl[6], wl[7], wl[8]) > -0.5
+            # In a fist the thumb often rests right on the curled index fingertip, which
+            # looks just like a pinch. Measured on a real resting fist, the index finger's
+            # last joint never opened past a bend of 0.01 (1 = straight); in a pinch the
+            # finger still reaches toward the thumb. So the index must be at least a
+            # little open (a finger folded all the way down onto the thumb reads as fist).
+            idx_close = _cos(wl[5], wl[6], wl[7], wl[8]) > 0.1
         if idx_close and mid_close:  # both touching: the closer one wins
             idx_close, mid_close = p_idx <= p_mid, p_mid < p_idx
         self.pinching, self.pinching_mid = idx_close, mid_close

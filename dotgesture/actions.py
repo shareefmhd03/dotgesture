@@ -614,6 +614,7 @@ class AppSwitcher:
         self.x0 = self.steps = self.fist = 0
         self.seen = 0.0
         self.hold = None        # (time, x, y) where the still open hand began
+        self.gesture = None     # the pose that opened it
 
     def update(self, now, gesture, current, since, raw, anchor, allowed):
         """gesture: the pose that opens it (None = feature off); current/since: the steady
@@ -635,6 +636,7 @@ class AppSwitcher:
                 pyautogui.keyDown("alt")
                 pyautogui.press("tab")
                 self.open, self.x0, self.steps, self.fist, self.seen = True, anchor[0], 0, 0, now
+                self.gesture = gesture
                 self.hold = None
                 self.log("App switcher: slide left/right, make a fist to pick")
             return

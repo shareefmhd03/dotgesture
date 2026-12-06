@@ -171,7 +171,9 @@ class App:
     # ---- DotDeck channel ---------------------------------------------------------------
     def _handle_command(self, word):
         e = self.engine
-        if word == "show":
+        if word == "dump":   # write the last few seconds of what the camera saw (diagnostics)
+            e.dump_trace()
+        elif word == "show":
             self.open_window()
         elif word == "hide":
             self.standalone = False  # the dashboard is in charge now: keep running without a window
@@ -197,7 +199,7 @@ class App:
             "pid": os.getpid(), "time": time.time(), "camera": e.running, "paused": e.paused,
             "gesture": st["gesture"], "hand": st["hand"], "app": st["app"], "fps": round(st["fps"], 1),
             "error": e.error, "window": self.window_open, "port": self.server.port,
-            "log_count": e.log_count, "logs": list(e.logs)[-20:],
+            "log_count": e.log_count, "logs": list(e.logs)[-20:], "switch_gesture": st.get("switch_gesture"),
         })
 
     def tick(self):

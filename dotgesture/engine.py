@@ -12,7 +12,7 @@ from mediapipe.tasks.python.core.base_options import BaseOptions
 from mediapipe.tasks.python import vision
 
 from . import actions, boost
-from .config import MODEL_PATH, MODEL_URL
+from .config import APP_DIR, MODEL_PATH, MODEL_URL
 from .gestures import (BuiltinClassifier, CustomClassifier, OneEuro, Stabilizer,
                        SwipeDetector, Trackpad, features, finger_weight, knuckle_anchor,
                        palm_anchor)
@@ -92,6 +92,7 @@ class Engine:
         self.frame_lock = threading.Lock()
         self.status = {"gesture": "-", "app": "-", "fps": 0.0, "hand": False, "custom_dist": None}
         self.logs = deque(maxlen=200)
+        self.trace = deque(maxlen=400)   # last ~20 s of per-frame readings, for diagnostics
         self.log_count = 0
         self.want_preview = True     # GUI turns this off while its window is hidden
         self.recording = None        # dict while teaching a gesture
@@ -115,6 +116,14 @@ class Engine:
         if self.thread:
             self.thread.join(timeout=3)
         self.thread = None
+
+    def dump_trace(self):
+        """Write the recent per-frame readings to run/trace.json (asked for by 'dump')."""
+        import json
+        path = os.path.join(APP_DIR, "run", "trace.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(list(self.trace), f)
+        self.log("Saved what the camera saw (diagnostics)")
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -330,13 +339,27 @@ class Engine:
                     self.status["gesture"] = fast.g or stab.current or "-"
 
                     # app switcher: hold the open hand, slide, fist picks ---------------
-                    sw_g = next((g for g, m in mappings.items() if m.get("action") == "app_switch"), None)
+                    # every gesture set to "Switch apps" opens it (the steady pose picks which)
+                    sw_gs = [g for g, m in mappings.items() if m.get("action") == "app_switch"]
+                    sw_g = stab.current if stab.current in sw_gs else (
+                        "open_palm" if "open_palm" in sw_gs and stab.current == "four" else
+                        (switcher.gesture if switcher.open else (sw_gs[0] if sw_gs else None)))
+                    self.status["switch_gesture"] = ",".join(sw_gs) or None
                     switcher.update(now, sw_g, stab.current, stab.since, raw, anchor,
                                     not self.paused and fast.g is None and not grab.active
                                     and now - grab.ended > 1.0
                                     and (switcher.open or now - cursor_t >= 0.6))
                     if switcher.open:
                         swipe._reset()   # sliding to choose an app isn't a swipe
+
+                    self.trace.append({
+                        "t": round(now, 3), "raw": raw, "cur": stab.current,
+                        "a": [round(anchor[0], 3), round(anchor[1], 3)] if anchor else None,
+                        "steady": steady, "f": list(builtin.fingers) if lm is not None else None,
+                        "b": [round(b, 2) for b in builtin.bends] if lm is not None else None,
+                        "cur_t": round(now - cursor_t, 2), "sw": switcher.open,
+                        "hold": round(now - switcher.hold[0], 2) if switcher.hold else None,
+                        "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,

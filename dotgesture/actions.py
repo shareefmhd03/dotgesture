@@ -115,6 +115,12 @@ class CursorGlide:
         self.hist = deque(maxlen=90)  # (time, x, y) of recent targets, for click rollback
         self.wheel_pending = 0.0
         self.held = [0.0, 0.0]
+        # Even glide: each new target is reached in one camera-frame interval, at a steady
+        # speed, so the cursor (and a window or photo being dragged) flows instead of
+        # jumping most of the way and then waiting for the next frame.
+        self.seg_from = None          # where the cursor was when the current target came
+        self.seg_t = 0.0              # when it came
+        self.interval = 0.05          # typical time between targets (camera frame time)
         self.sw, self.sh = screen_size()
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -124,6 +130,7 @@ class CursorGlide:
             if not self.active:
                 x, y = cursor_pos()
                 self.cur = [float(x), float(y)]
+                self.seg_from = None
                 self.target = [float(x), float(y)]
                 self.last_set = (x, y)
                 self.hist.clear()
@@ -139,7 +146,13 @@ class CursorGlide:
         import time
         self.target[0] = min(max(self.target[0], 0), self.sw - 1)
         self.target[1] = min(max(self.target[1], 0), self.sh - 1)
-        self.hist.append((time.perf_counter(), self.target[0], self.target[1]))
+        now = time.perf_counter()
+        gap = now - self.seg_t
+        if 0.008 < gap < 0.15:        # (longer gaps: the hand paused, not a frame time)
+            self.interval += (min(max(gap, 0.02), 0.1) - self.interval) * 0.2
+        if gap > 0.008 or self.seg_from is None:
+            self.seg_from, self.seg_t = list(self.cur), now
+        self.hist.append((now, self.target[0], self.target[1]))
 
     def nudge(self, dx, dy):
         with self.lock:
@@ -192,6 +205,7 @@ class CursorGlide:
                     break
             self.target = [pos[1], pos[2]]
             self.cur = list(self.target)
+            self.seg_from = list(self.cur)
             p = (round(pos[1]), round(pos[2]))
             set_cursor(*p)
             self.last_set = p
@@ -203,6 +217,7 @@ class CursorGlide:
             if self.active:
                 self.target = [float(p[0]), float(p[1])]
                 self.cur = list(self.target)
+                self.seg_from = list(self.cur)
             set_cursor(*p)
             self.last_set = p
 
@@ -241,8 +256,14 @@ class CursorGlide:
                     if self.last_set and abs(real[0] - self.last_set[0]) + abs(real[1] - self.last_set[1]) > 4:
                         self.cur = [float(real[0]), float(real[1])]
                         self.target = list(self.cur)
-                    self.cur[0] += (self.target[0] - self.cur[0]) * 0.6
-                    self.cur[1] += (self.target[1] - self.cur[1]) * 0.6
+                        self.seg_from, self.seg_t = list(self.cur), time.perf_counter()
+                    # steady speed from where the cursor was to the target, arriving
+                    # just as the next camera frame is due
+                    if self.seg_from is None:
+                        self.seg_from = list(self.cur)
+                    k = min(1.0, (time.perf_counter() - self.seg_t) / self.interval)
+                    self.cur[0] = self.seg_from[0] + (self.target[0] - self.seg_from[0]) * k
+                    self.cur[1] = self.seg_from[1] + (self.target[1] - self.seg_from[1]) * k
                     pos = (round(self.cur[0]), round(self.cur[1]))
                     if pos != self.last_set:
                         set_cursor(*pos)

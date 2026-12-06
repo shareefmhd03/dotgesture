@@ -100,7 +100,7 @@ DEFAULT_CONFIG = {
             {"gesture": "swipe_up", "trigger": "tap", "action": "hotkey", "value": "win+tab"},
             {"gesture": "swipe_down", "trigger": "tap", "action": "hotkey", "value": "win+d"},
             {"gesture": "rock", "trigger": "hold", "action": "hotkey", "value": "win+shift+s"},
-            {"gesture": "love", "trigger": "tap", "action": "app_switch", "value": ""},
+            {"gesture": "open_palm", "trigger": "tap", "action": "app_switch", "value": ""},
             {"gesture": "call", "trigger": "hold", "action": "pause", "value": "", "hold_ms": 1500},
         ],
         "chrome.exe": [

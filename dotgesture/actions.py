@@ -497,13 +497,6 @@ class Dispatcher:
             st["down"] = True
         elif a == "scroll":
             self.log(f"{m['gesture']} → scroll mode")
-        elif a == "app_switch":
-            # Like holding Alt and tapping Tab: the switcher opens on the previous app.
-            # Moving the hand left/right steps through the apps; letting go switches.
-            pyautogui.keyDown("alt")
-            pyautogui.press("tab")
-            st["down"], st["steps"] = True, 0
-            self.log(f"{m['gesture']} → app switcher (move left/right, let go to switch)")
         elif not self._continuous(m) and m.get("trigger", "tap") == "repeat":
             # Repeating actions (volume) wait for the pose to be held a moment: a hand
             # lifting into view passes through thumb-up shapes for a frame or two.
@@ -521,14 +514,6 @@ class Dispatcher:
         held = t - st["t0"]
         if a == "scroll" and anchor and st["anchor"]:
             self._scroll(st, t, anchor, s)
-        elif a == "app_switch" and anchor and st["anchor"]:
-            # One app per APP_STEP of hand movement sideways (camera view is mirrored, so
-            # hand right = next app to the right in the switcher).
-            want = int((anchor[0] - st["anchor"][0]) / self.APP_STEP)
-            while st["steps"] < want:
-                pyautogui.press("tab"); st["steps"] += 1
-            while st["steps"] > want:
-                pyautogui.hotkey("shift", "tab"); st["steps"] -= 1
         elif a == "mouse" and _parse_mouse(m.get("value"))[1] == "click_drag":
             if not st["down"] and held * 1000 >= s["drag_hold_ms"]:
                 pyautogui.mouseDown(button=_parse_mouse(m.get("value"))[0])
@@ -543,7 +528,6 @@ class Dispatcher:
                 self.run_once(m)
         st["last"] = t
 
-    APP_STEP = 0.07         # frame widths of sideways hand movement per app in the switcher
     REPEAT_FIRST = 0.8      # s a repeating gesture must be held before its first step
     SCROLL_REST_R = 0.008   # hand moves smaller than this (frame heights) don't scroll
     SCROLL_EDGE = 0.15      # this far from where scrolling began: keep scrolling
@@ -600,9 +584,6 @@ class Dispatcher:
         if a == "key_hold" and st["down"]:
             for k in reversed(_keys(m.get("value", ""))):
                 pyautogui.keyUp(k)
-        elif a == "app_switch" and st["down"]:
-            pyautogui.keyUp("alt")
-            self.log(f"{m['gesture']} → switched app")
         elif a == "mouse":
             button, mode = _parse_mouse(m.get("value"))
             if st["down"]:
@@ -611,3 +592,84 @@ class Dispatcher:
             elif mode == "click_drag":
                 pyautogui.click(button=button)
                 self.log(f"{m['gesture']} → {button} click")
+
+
+class AppSwitcher:
+    """Pick an app with the hand, like Alt+Tab.
+
+    Hold the switch gesture (an open hand) still for a moment: the switcher shows every
+    open app. Slide the hand left or right to move the highlight, close it into a fist to
+    switch to the highlighted app. Taking the hand out of view cancels."""
+
+    HOLD_S = 0.5       # the gesture held this long opens the switcher (a quick swipe doesn't)
+    STEP = 0.06        # frame widths of sideways hand movement per app
+    FIST_FRAMES = 2    # frames of fist that pick the app
+    LOST_S = 0.6       # hand out of view this long: cancel
+    CALM = 0.25        # frame widths/s: slower than this counts as holding still
+
+    def __init__(self, log):
+        self.log = log
+        self.open = False
+        self.suppress = None    # the fist that picked an app must not also run its own action
+        self.x0 = self.steps = self.fist = 0
+        self.seen = 0.0
+        self.calm_since = None
+        self.last = None        # (time, x, y) of the previous frame's palm
+
+    def update(self, now, gesture, current, since, raw, anchor, allowed):
+        """gesture: the pose that opens it (None = feature off); current/since: the steady
+        pose and when it began; raw: this frame's pose; anchor: palm position or None."""
+        if self.suppress and raw != self.suppress and current != self.suppress:
+            self.suppress = None
+        if not self.open:
+            # It opens on a *still* open hand: one that moves (starting a swipe) resets it.
+            if anchor is None or current != gesture:
+                self.calm_since, self.last = None, None
+                return
+            if self.last is not None:
+                v = math.hypot(anchor[0] - self.last[1], anchor[1] - self.last[2]) / max(now - self.last[0], 1e-3)
+                if v > self.CALM:
+                    self.calm_since = None
+                elif self.calm_since is None:
+                    self.calm_since = now
+            self.last = (now, anchor[0], anchor[1])
+            if (allowed and gesture and self.calm_since is not None
+                    and now - self.calm_since >= self.HOLD_S):
+                pyautogui.keyDown("alt")
+                pyautogui.press("tab")
+                self.open, self.x0, self.steps, self.fist, self.seen = True, anchor[0], 0, 0, now
+                self.calm_since = self.last = None
+                self.log("App switcher: slide left/right, make a fist to pick")
+            return
+        if not allowed:
+            self.close()
+            return
+        if anchor is None:
+            if now - self.seen > self.LOST_S:
+                self.close()
+            return
+        self.seen = now
+        if raw == "fist":
+            self.fist += 1
+            if self.fist >= self.FIST_FRAMES:
+                pyautogui.keyUp("alt")
+                self.open, self.suppress = False, "fist"
+                self.log("App switcher: switched")
+            return
+        self.fist = 0
+        if raw not in (gesture, "four", "open_palm", None):
+            return          # hand on its way to a fist (half-closed shapes): don't move
+        # mirrored camera view: hand to the right = highlight moves right
+        want = int((anchor[0] - self.x0) / self.STEP)
+        while self.steps < want:
+            pyautogui.press("tab"); self.steps += 1
+        while self.steps > want:
+            pyautogui.hotkey("shift", "tab"); self.steps -= 1
+
+    def close(self):
+        """Cancel: leave the app you were in."""
+        if self.open:
+            pyautogui.press("esc")
+            pyautogui.keyUp("alt")
+            self.open = False
+            self.log("App switcher: cancelled")

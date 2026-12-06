@@ -32,7 +32,7 @@ const ACTIONS = [
   ["hotkey", "Press keys", "A shortcut or media key"],
   ["mouse", "Mouse click", "Click, double-click or drag"],
   ["scroll", "Scroll", "Move your hand up or down"],
-  ["app_switch", "Switch apps", "Like Alt+Tab: move left / right, let go"],
+  ["app_switch", "Switch apps", "Hold still: all apps show; slide, fist picks"],
   ["launch", "Open something", "An app, website, file or folder"],
   ["type", "Type text", "Types words for you"],
   ["key_hold", "Hold a key", "Keeps a key down while held"],
@@ -69,7 +69,7 @@ function describe(m) {
   if (a === "key_hold") return "Hold " + prettyKeys(v);
   if (a === "mouse") return (MOUSE.find(([k]) => k === (v || "left:click")) || [, v])[1];
   if (a === "scroll") return "Scroll — move hand up / down";
-  if (a === "app_switch") return "Switch apps — move left / right, let go";
+  if (a === "app_switch") return "Switch apps — hold still, slide, fist picks";
   if (a === "type") return `Type “${v}”`;
   if (a === "launch") return "Open " + (m.label || v.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || v);
   return ACTION_LABEL[a] || a;
@@ -440,7 +440,7 @@ function buildDetail() {
     $("edPickApp").onclick = () => openPicker((app) => { ed.picked = { label: app.name, value: app.target }; $("edVal").value = ""; showPicked(); });
     showPicked();
   } else if (a === "app_switch") {
-    d.innerHTML = `<p class="hint">Show the gesture: the app switcher opens on your previous app. Move your hand left or right to pick another app, then drop the gesture to switch to it. A quick show-and-drop switches straight back to the last app.</p>`;
+    d.innerHTML = `<p class="hint">Hold the gesture still for half a second: every open app is shown, with your previous app selected. Slide your hand left or right to move the selection, then close your hand into a fist to switch to it. Take your hand out of view to cancel. A quick sweep of the hand is still a swipe.</p>`;
   } else if (a === "scroll") {
     d.innerHTML = `<p class="hint">While you hold the gesture, move your hand up or down to scroll.</p>`;
   } else if (a === "pause") {

@@ -30,7 +30,7 @@ To build from a fresh clone: `py -3.14 -m venv .venv`, then `.venv\Scripts\pip i
 - **Air mouse (trackpad mode):** point with your index finger (or make an L) and move your hand. It behaves like a laptop touchpad: slow moves are precise, and a quick flick of about 10 cm crosses the screen. To reposition your hand without moving the cursor, curl your index finger (or open your hand), move, and point again, like lifting a mouse. Adjust **Cursor speed** on the Live screen. **Settings** has steadiness, flick boost and pinch sensitivity; **Settings → Advanced** has every number, including the older *absolute* mode (a box in the camera view maps to the screen).
 - **Click:** a quick thumb-and-index pinch. **Drag:** pinch and hold, move, then release. **Right-click:** pinch thumb to middle finger.
 - **Scroll:** show a peace sign, then move your hand up or down. The further you move, the faster it scrolls.
-- **Switch apps:** show 🤟 (thumb, index and pinky up). The Alt+Tab switcher opens on your previous app; move your hand left or right to pick another, then drop the gesture to switch. Show and drop quickly to jump back to the last app.
+- **Switch apps:** hold your open hand (all five fingers) still for half a second: every open app is shown, with your previous app selected. Slide your hand left or right to move the selection, then make a fist to switch to it. Take your hand out of view to cancel. A quick sweep of the open hand is still a swipe (Back/Forward).
 - **Pause everything:** hold the shaka/"call me" hand for 1 second. Do it again to resume, or use the Pause button.
 - The full default list is in REVIEW.md, and everything can be changed on the **Gestures** screen: click a gesture to change what it does, or **+ Add**. **Try it** runs the action after 2 s so you can check it first.
 
@@ -57,7 +57,7 @@ On the **Gestures** screen press **+ For one app** and choose the program (apps 
 | scroll | (none) move your hand up/down |
 | type | any text, including emoji |
 | launch | app, file, folder or URL. If that app is already open, its window is brought to the front instead of opening a new one; pressing again while it's in front steps through its windows |
-| app_switch | (no value) the Alt+Tab switcher, steered by moving the hand left/right |
+| app_switch | (no value) hold still to show all apps, slide left/right to choose, fist to switch |
 | pause | (none) |
 | none | switches a gesture off (useful in an app profile) |
 

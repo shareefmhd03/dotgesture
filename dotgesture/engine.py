@@ -176,6 +176,7 @@ class Engine:
         scroll_pinch = 0.0  # when a run of pinch-looking frames began while scrolling
         cursor_t = -1.0     # last time the cursor was following the hand
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
+        switcher = actions.AppSwitcher(self.log)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
         fw = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640
@@ -297,12 +298,13 @@ class Engine:
                             dispatcher.end(now)
                         else:
                             m = mappings.get(g)
-                            if ((g in ("thumbs_up", "thumbs_down") or (m and m.get("action") == "app_switch"))
-                                    and now - cursor_t < 0.6):
+                            if g in ("thumbs_up", "thumbs_down") and now - cursor_t < 0.6:
                                 # Pointing with the finger toward the camera can read as a
                                 # thumb up (the finger looks folded). While you are moving the
                                 # cursor, or just were, it is that, not a volume request.
                                 m = None
+                            if (m and m.get("action") == "app_switch") or switcher.open                                     or g == switcher.suppress:
+                                m = None   # the app switcher (below) handles these poses
                             if (m and m.get("action") not in ("none", "mouse")  # mouse: fast path below
                                     and (not self.paused or m.get("action") == "pause")):
                                 dispatcher.start(m, now, anchor)
@@ -326,7 +328,15 @@ class Engine:
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
 
-                    if not self.paused:
+                    # app switcher: hold the open hand, slide, fist picks ---------------
+                    sw_g = next((g for g, m in mappings.items() if m.get("action") == "app_switch"), None)
+                    switcher.update(now, sw_g, stab.current, stab.since, raw, anchor,
+                                    not self.paused and fast.g is None
+                                    and (switcher.open or now - cursor_t >= 0.6))
+                    if switcher.open:
+                        swipe._reset()   # sliding to choose an app isn't a swipe
+
+                    if not self.paused and not switcher.open:
                         sname = swipe.update(anchor, raw, s, now)
                         if sname:
                             self.log(f"Detected {sname}")
@@ -347,7 +357,8 @@ class Engine:
                     want_frames = want_frames + 1 if want else 0
                     in_grace = lm is not None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000
                     # (the app switcher also holds the cursor still: the hand is choosing an app)
-                    scrolling = bool(dispatcher.active) and dispatcher.active["m"].get("action") in ("scroll", "app_switch")
+                    scrolling = switcher.open or (bool(dispatcher.active)
+                                                  and dispatcher.active["m"].get("action") == "scroll")
                     if scrolling:
                         pointer_block_until = now + 0.5   # hand going to rest after scrolling
                     engaged = vanchor is not None
@@ -424,6 +435,7 @@ class Engine:
             fast.release(glide)
             glide.end()
             dispatcher.end()
+            switcher.close()
             landmarker.close()
             cap.release()
             with self.frame_lock:

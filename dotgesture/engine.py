@@ -322,7 +322,9 @@ class Engine:
                         if name and braw in POINTER_LIKE and dist > s["custom_threshold"] * 0.6:
                             name = None
                         raw = name or braw
-                        if hand_cut_off(lm) and raw not in POINTER_LIKE:
+                        # The peace (scroll) sign is trusted too: scrolling down takes the
+                        # wrist below the picture's edge while both fingers stay clearly in view.
+                        if hand_cut_off(lm) and raw not in POINTER_LIKE and raw != "peace":
                             raw = None  # part of the hand is outside the picture: don't guess
                         if prev_palm is not None:
                             v = ((anchor[0] - prev_palm[0]) ** 2 + (anchor[1] - prev_palm[1]) ** 2) ** 0.5
@@ -351,6 +353,13 @@ class Engine:
                             raw = act["m"]["gesture"]
                     else:
                         scroll_pinch = 0.0
+                    if (act and act["m"].get("action") == "scroll" and act["m"]["gesture"] == "peace"
+                            and raw != "peace" and lm is not None
+                            and builtin.bends[0] > 0.3 and builtin.bends[1] > 0.0):
+                        # Scrolling and the index and middle fingers are still up: the frame
+                        # was misread (moving fingers blur into "point" or "L") or the hand
+                        # touched the picture's edge. It's still the scroll pose.
+                        raw = "peace"
                     for kind, g in stab.update(raw, s["stable_frames"], s["release_frames"], now, steady):
                         if kind == "end":
                             dispatcher.end(now)
@@ -373,7 +382,7 @@ class Engine:
                         # in a row means the hand is leaving (going to rest), so the movement
                         # not yet sent is dropped instead of scrolling the page.
                         scroll_break += 1
-                        if scroll_break >= 3:
+                        if scroll_break >= 3 or lm is None:   # hand gone: drop what's unsent
                             dispatcher.hold_scroll()
                         dispatcher.update(now, None)
                     else:

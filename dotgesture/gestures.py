@@ -236,13 +236,15 @@ class BuiltinClassifier:
         # finger must reach out from the palm to meet the thumb. Right-click is the
         # costliest mistake (a menu pops up), so it has to close further to start.
         mid_close = mid_reach and p_mid < (pinch_off if self.pinching_mid else pinch_on * 0.85)
+        touching = idx_close
         if wl and idx_close:
             # In a fist the thumb often rests right on the curled index fingertip, which
-            # looks just like a pinch. Measured on a real resting fist, the index finger's
-            # last joint never opened past a bend of 0.01 (1 = straight); in a pinch the
-            # finger still reaches toward the thumb. So the index must be at least a
-            # little open (a finger folded all the way down onto the thumb reads as fist).
-            idx_close = _cos(wl[5], wl[6], wl[7], wl[8]) > 0.1
+            # looks just like a pinch. Measured on the user's resting fist, the index
+            # finger's bend (1 = straight) never rose above 0.01; their real pinches start
+            # at about 0.1 and then fold further. So a pinch must *start* with the finger
+            # a little open (> 0.05), and once started it holds however far it folds.
+            bend = _cos(wl[5], wl[6], wl[7], wl[8])
+            idx_close = bend > (-0.3 if self.pinching else 0.05)
         if idx_close and mid_close:  # both touching: the closer one wins
             idx_close, mid_close = p_idx <= p_mid, p_mid < p_idx
         self.pinching, self.pinching_mid = idx_close, mid_close
@@ -260,6 +262,8 @@ class BuiltinClassifier:
         key = tuple(int(x) for x in f)
         if key == (1, 0, 0, 0, 0):
             if wl and max(self.bends) > 0.2:  # a finger half open: not a clean thumbs up/down
+                return None
+            if touching:    # thumb on the index finger: a pinch in progress, never a thumbs up
                 return None
             dy = (lm[4][1] - lm[2][1]) / size
             # The thumb must stand clearly up (or down): a relaxed fist resting on its side

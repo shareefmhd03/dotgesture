@@ -650,6 +650,60 @@ class Dispatcher:
                 self.log(f"{m['gesture']} → {button} click")
 
 
+class DesktopSlide:
+    """Four fingers up (thumb tucked), slide sideways: move between virtual desktops
+    (Win+Ctrl+Left/Right), like a four-finger swipe on a touchpad: the desktops follow
+    the hand, so sliding left brings in the desktop on the right. Every STEP of travel
+    is one desktop, so a long slide crosses several."""
+
+    START_FRAMES = 2     # frames of "four" before the slide is armed
+    STEP = 0.11          # frame widths of sideways travel per desktop
+    GAP_S = 0.25         # min time between two desktop changes
+    LOST_S = 0.3         # pose misread / hand missed this long: slide over
+    MOVE_MIN = 0.03      # frame widths: past this the hand is sliding, not resting
+
+    def __init__(self, log):
+        self.log = log
+        self.on = 0
+        self.x0 = None
+        self.seen = 0.0
+        self.last = -10.0
+        self.moved = False
+        self.used = False      # changed desktop in this pose: no app switcher until it ends
+
+    def update(self, now, raw, current, anchor, allowed):
+        if self.used and (anchor is None or current not in ("four", "open_palm")) and raw not in ("four", "open_palm"):
+            self.used = False
+        if not allowed:
+            self.on, self.x0, self.moved = 0, None, False
+            return
+        if raw == "four" and anchor is not None:
+            self.seen = now
+            self.on += 1
+            if self.x0 is None and self.on >= self.START_FRAMES:
+                self.x0 = anchor[0]
+        elif now - self.seen > self.LOST_S:
+            self.on, self.x0, self.moved = 0, None, False
+            return
+        if self.x0 is None or anchor is None:
+            return
+        d = anchor[0] - self.x0
+        if abs(d) > self.MOVE_MIN:
+            self.moved = True
+        if abs(d) >= self.STEP and now - self.last >= self.GAP_S:
+            # mirrored view: d > 0 is the hand moving to the user's right
+            key = "left" if d > 0 else "right"
+            pyautogui.hotkey("win", "ctrl", key)
+            self.x0 += self.STEP if d > 0 else -self.STEP
+            self.last, self.used = now, True
+            self.log(f"Four fingers → desktop {'left' if key == 'left' else 'right'}")
+
+    @property
+    def busy(self):
+        """Sliding (or just slid): the app switcher and swipes keep out of the way."""
+        return self.moved or self.used
+
+
 class AppSwitcher:
     """Pick an app with the hand, like Alt+Tab.
 

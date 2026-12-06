@@ -200,6 +200,7 @@ class Engine:
         cursor_t = -1.0     # last time the cursor was following the hand
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         switcher = actions.AppSwitcher(self.log)
+        desk = actions.DesktopSlide(self.log)
         grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
         glide = actions.get_glide()
@@ -406,6 +407,13 @@ class Engine:
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
 
+                    # four fingers sliding sideways: next / previous virtual desktop --------
+                    desk.update(now, raw, stab.current, anchor,
+                                s.get("desktop_slide", True) and not self.paused and fast.g is None
+                                and not grab.active and not switcher.open and not second_hand)
+                    if desk.busy:
+                        swipe._reset()
+
                     # app switcher: hold the open hand, slide, fist picks ---------------
                     # every gesture set to "Switch apps" opens it (the steady pose picks which)
                     sw_gs = [g for g, m in mappings.items() if m.get("action") == "app_switch"]
@@ -416,7 +424,7 @@ class Engine:
                     switcher.update(now, sw_g, stab.current, stab.since, raw, anchor,
                                     not self.paused and fast.g is None and not grab.active
                                     and not second_hand and not two.busy   # two-hand gestures
-                                    and now - grab.ended > 1.0
+                                    and now - grab.ended > 1.0 and not desk.busy
                                     and (switcher.open or now - cursor_t >= 0.6))
                     if switcher.open:
                         swipe._reset()   # sliding to choose an app isn't a swipe

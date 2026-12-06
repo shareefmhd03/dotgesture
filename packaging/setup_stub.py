@@ -91,7 +91,21 @@ def dir_size_kb(d):
 
 
 # ---- install / uninstall -----------------------------------------------------------------
+def check_target(target):
+    """The install folder is emptied before copying, so it must be new, empty, or an earlier
+    DotGesture install: never a folder of the user's own files (typed by mistake)."""
+    t = os.path.abspath(target)
+    bare = t.rstrip("\\/")
+    if os.path.dirname(bare) == bare or len(bare) <= 3:
+        raise ValueError("Choose a folder, not a whole drive.")
+    if os.path.isdir(t) and os.listdir(t) and not os.path.isfile(os.path.join(t, EXE)):
+        raise ValueError(f"{t} already has other files in it. Choose an empty folder "
+                         f"(or one ending in \\{APP}).")
+    return t
+
+
 def install(target, desktop=True, startup=False, progress=lambda f, t: None):
+    target = check_target(target)
     progress(0.02, "Closing DotGesture if it's running…")
     stop_running(target)
     progress(0.05, "Removing the old version…")

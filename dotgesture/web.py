@@ -19,6 +19,29 @@ from . import actions
 from .config import (ACTION_TYPES, BUILTIN_GESTURES, DEFAULT_CONFIG, GESTURE_HELP, SWIPES)
 
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+MAX_BODY = 1 << 20      # 1 MB: far more than any real request
+
+
+def _coerce(key, value):
+    """A setting from the page, converted to the type of its default (ValueError if it can't be)."""
+    import math
+    d = DEFAULT_CONFIG["settings"][key]
+    if isinstance(d, bool):
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false")
+        return value
+    if isinstance(d, (int, float)):
+        if isinstance(value, bool):
+            raise ValueError(f"{key} must be a number")
+        v = float(value)
+        if not math.isfinite(v):
+            raise ValueError(f"{key} must be a number")
+        return int(round(v)) if isinstance(d, int) else v
+    if isinstance(d, list):
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            raise ValueError(f"{key} must be a list of names")
+        return value
+    return str(value)
 
 GESTURE_NAMES = {
     "point": "Point", "L": "L-shape", "pinch": "Pinch", "pinch_middle": "Middle pinch",
@@ -118,9 +141,10 @@ class Server:
         cfg, e = self.cfg, self.engine
         if path == "/api/settings":
             with cfg.lock:
-                for k, v in (body.get("values") or {}).items():
-                    if k in DEFAULT_CONFIG["settings"]:
-                        cfg.settings[k] = v
+                # converted first, so a bad value can't half-apply or break the camera loop
+                vals = {k: _coerce(k, v) for k, v in (body.get("values") or {}).items()
+                        if k in DEFAULT_CONFIG["settings"]}
+                cfg.settings.update(vals)
             cfg.save()
         elif path == "/api/settings/reset":
             with cfg.lock:
@@ -207,7 +231,14 @@ class Server:
                 pass
 
             def _authed(self, q):
-                return secrets.compare_digest(self.headers.get("X-Token") or (q.get("t") or [""])[0], srv.token)
+                given = self.headers.get("X-Token") or (q.get("t") or [""])[0]
+                return secrets.compare_digest(given.encode("utf-8", "replace"), srv.token.encode())
+
+            def _local_host(self):
+                # Only this PC's own address: a web page can't reach the server through a
+                # look-alike domain name pointed at 127.0.0.1 (DNS rebinding).
+                host = (self.headers.get("Host") or "").lower()
+                return host in (f"127.0.0.1:{srv.port}", f"localhost:{srv.port}")
 
             def _send(self, code, body, ctype="application/json"):
                 data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
@@ -219,6 +250,8 @@ class Server:
                 self.wfile.write(data)
 
             def do_GET(self):
+                if not self._local_host():
+                    return self._send(403, b"forbidden", "text/plain")
                 u = urlparse(self.path)
                 q = parse_qs(u.query)
                 if u.path.startswith("/api/") or u.path == "/stream":
@@ -236,7 +269,11 @@ class Server:
                     return self._send(404, {"ok": False})
                 name = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
                 p = os.path.normpath(os.path.join(UI_DIR, name))
-                if not p.startswith(UI_DIR) or not os.path.isfile(p):
+                try:
+                    inside = os.path.commonpath([os.path.normcase(p), os.path.normcase(UI_DIR)])                         == os.path.normcase(UI_DIR)
+                except ValueError:      # another drive
+                    inside = False
+                if not inside or not os.path.isfile(p):
                     return self._send(404, b"not found", "text/plain")
                 with open(p, "rb") as f:
                     self._send(200, f.read(), (mimetypes.guess_type(p)[0] or "application/octet-stream")
@@ -244,10 +281,12 @@ class Server:
 
             def do_POST(self):
                 u = urlparse(self.path)
-                if not self._authed(parse_qs(u.query)):
+                if not self._local_host() or not self._authed(parse_qs(u.query)):
                     return self._send(403, {"ok": False, "error": "forbidden"})
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
+                    if not 0 <= n <= MAX_BODY:
+                        return self._send(413, {"ok": False, "error": "too large"})
                     body = json.loads(self.rfile.read(n) or b"{}")
                     res = srv.post(u.path, body)
                 except Exception as ex:

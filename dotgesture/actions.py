@@ -651,21 +651,27 @@ class Dispatcher:
 
 
 class DesktopSlide:
-    """Four fingers up (thumb tucked), slide sideways: move between virtual desktops
-    (Win+Ctrl+Left/Right), like a four-finger swipe on a touchpad: the desktops follow
-    the hand, so sliding left brings in the desktop on the right. Every STEP of travel
-    is one desktop, so a long slide crosses several."""
+    """Four fingers up (thumb tucked), like a four-finger swipe on a touchpad:
+    - slide sideways: move between virtual desktops (Win+Ctrl+Left/Right); the desktops
+      follow the hand, so sliding left brings in the desktop on the right. Every STEP of
+      travel is one desktop, so a long slide crosses several.
+    - swipe up: Task View, all open windows (Win+Tab); swipe down: show the desktop
+      (Win+D). Once per pose: lower the hand or change shape to do it again."""
 
     START_FRAMES = 2     # frames of "four" before the slide is armed
     STEP = 0.11          # frame widths of sideways travel per desktop
     GAP_S = 0.25         # min time between two desktop changes
     LOST_S = 0.3         # pose misread / hand missed this long: slide over
     MOVE_MIN = 0.03      # frame widths: past this the hand is sliding, not resting
+    V_STEP = 0.12        # frame heights of up/down travel for Task View / show desktop
+    CALM_STEP = 0.015    # frame widths per frame: slower than this the hand is "still"
 
     def __init__(self, log):
         self.log = log
         self.on = 0
-        self.x0 = None
+        self.x0 = self.y0 = None
+        self.vdone = False     # up/down already used in this pose
+        self.prev = None       # last anchor, to tell a still hand from a moving one
         self.seen = 0.0
         self.last = -10.0
         self.moved = False
@@ -675,22 +681,42 @@ class DesktopSlide:
         if self.used and (anchor is None or current not in ("four", "open_palm")) and raw not in ("four", "open_palm"):
             self.used = False
         if not allowed:
-            self.on, self.x0, self.moved = 0, None, False
+            self.on, self.x0, self.moved, self.vdone = 0, None, False, False
             return
-        if raw == "four" and anchor is not None:
+        # The tucked thumb is hard to see, especially while the hand moves: a four-finger
+        # slide reads four / open / four / open. So once "four" has been seen a couple of
+        # times, an open hand counts as the same pose until the hand changes shape.
+        if raw in ("four", "open_palm") and anchor is not None:
             self.seen = now
-            self.on += 1
+            if raw == "four":
+                self.on += 1
             if self.x0 is None and self.on >= self.START_FRAMES:
-                self.x0 = anchor[0]
+                # start from a moment the hand is still, so raising the hand into view
+                # or bringing it over from elsewhere isn't a swipe
+                calm = self.prev is not None and math.hypot(anchor[0] - self.prev[0],
+                                                            anchor[1] - self.prev[1]) < self.CALM_STEP
+                if calm:
+                    self.x0, self.y0 = anchor[0], anchor[1]
+            self.prev = anchor
         elif now - self.seen > self.LOST_S:
-            self.on, self.x0, self.moved = 0, None, False
+            self.on, self.x0, self.moved, self.vdone, self.prev = 0, None, False, False, None
             return
         if self.x0 is None or anchor is None:
             return
         d = anchor[0] - self.x0
-        if abs(d) > self.MOVE_MIN:
+        dy = anchor[1] - self.y0
+        if abs(d) > self.MOVE_MIN or abs(dy) > self.MOVE_MIN:
             self.moved = True
-        if abs(d) >= self.STEP and now - self.last >= self.GAP_S:
+        # up / down: mostly vertical travel (y grows downward in the picture)
+        if not self.vdone and abs(dy) >= self.V_STEP and abs(dy) > 1.5 * abs(d) and now - self.last >= self.GAP_S:
+            up = dy < 0
+            pyautogui.hotkey("win", "tab") if up else pyautogui.hotkey("win", "d")
+            self.vdone, self.last, self.used = True, now, True
+            self.log("Four fingers up → all windows (Task View)" if up else "Four fingers down → show desktop")
+            return
+        if self.vdone:
+            return          # finishing an up/down swipe: no sideways desktop change
+        if abs(d) >= self.STEP and abs(d) > abs(dy) and now - self.last >= self.GAP_S:
             # mirrored view: d > 0 is the hand moving to the user's right
             key = "left" if d > 0 else "right"
             pyautogui.hotkey("win", "ctrl", key)

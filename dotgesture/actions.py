@@ -762,6 +762,7 @@ class TwoHands:
     SHOT_HOLD = 0.4       # s both L's must be held
     SHOT_GRACE = 0.3      # s a misread (one hand briefly not read as L) may last
     SHOT_GAP = 2.0        # s before another screenshot can be taken
+    SNIP_S = 8.0          # s after a screenshot with no two-hand zoom (picking the area)
 
     def __init__(self, log):
         self.log = log
@@ -779,7 +780,9 @@ class TwoHands:
     def update(self, now, raw1, raw2, p1, p2, allowed=True):
         """raw1/raw2: main / second hand pose (raw2 None when there's no second hand);
         p1/p2: the two pinch points (thumb-index midpoints) in frame coordinates."""
-        pinching = allowed and raw1 == "pinch" and raw2 == "pinch" and p1 and p2
+        # (no zoom while snipping: dragging out the area must not turn into Ctrl+wheel)
+        pinching = (allowed and raw1 == "pinch" and raw2 == "pinch" and p1 and p2
+                    and now - self.last_shot >= self.SNIP_S)
         # ---- zoom
         if not self.zooming:
             self.both = self.both + 1 if pinching else 0
@@ -821,8 +824,16 @@ class TwoHands:
             pyautogui.hotkey("win", "shift", "s")
             self.shot_ready, self.last_shot = False, now
             self.log("Two-hand L → screenshot (Win+Shift+S)")
-        # held off for the main hand: zooming, the second hand posing, or the L's flickering
-        self.busy = self.zooming or raw2 in ("pinch", "L") or now - self.l_last <= self.SHOT_GRACE
+        # Held off for the main hand only while a two-hand gesture is on its way: zooming,
+        # both hands pinched, or an L hold that hasn't fired yet. Once the screenshot is
+        # taken the main hand is free at once (it has to drag out the snip), even if the
+        # second hand is still up in an L.
+        self.busy = (self.zooming or self.both > 0
+                     or (self.shot_ready and (raw2 == "L" or now - self.l_last <= self.SHOT_GRACE)))
+
+    def recent_shot(self, now):
+        """True for a while after a screenshot: the user is picking the area to snip."""
+        return now - self.last_shot < self.SNIP_S
 
     def stop(self):
         if self.zooming:

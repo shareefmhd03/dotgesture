@@ -397,7 +397,9 @@ class Engine:
                                 and now >= pointer_block_until - 0.1)
                     # Second hand in view: a pinch waits a little longer before clicking, so
                     # pinching both hands to zoom (one a moment after the other) isn't a click.
-                    fs = dict(s, click_frames=s.get("click_frames", 2) + 3) if second_hand else s
+                    # Not while snipping after a two-hand L: then the drag must start at once.
+                    fs = (dict(s, click_frames=s.get("click_frames", 2) + 3)
+                          if second_hand and not two.recent_shot(now) else s)
                     fast.update(raw, mappings, anchor, now, fs, glide, click_ok,
                                 builtin.p_idx if lm is not None else None)
                     self.status["gesture"] = fast.g or stab.current or "-"
@@ -456,9 +458,10 @@ class Engine:
                     want_frames = want_frames + 1 if want else 0
                     in_grace = lm is not None and now - pointer_seen < s.get("pointer_grace_ms", 250) / 1000
                     # (the app switcher also holds the cursor still: the hand is choosing an app)
-                    scrolling = switcher.open or two.busy or (bool(dispatcher.active)
+                    blocking = switcher.open or two.zooming or (bool(dispatcher.active)
                                                   and dispatcher.active["m"].get("action") == "scroll")
-                    if scrolling:
+                    scrolling = blocking or two.busy
+                    if blocking:    # (a two-hand L hold leaves no after-block: the snip needs the cursor)
                         pointer_block_until = now + 0.5   # hand going to rest after scrolling
                     engaged = vanchor is not None
                     # The cursor only *starts* following on a deliberate point: two frames in a

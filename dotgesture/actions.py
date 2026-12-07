@@ -682,6 +682,10 @@ class DesktopSlide:
     V_STEP = 0.12        # frame heights of up/down travel for Task View / show desktop
     CALM_STEP = 0.015    # frame widths per frame: slower than this the hand is "still"
     JUMP = 0.08          # one frame moving further than this is a re-detection, not a slide
+    RISE = 0.22          # frame heights: a quick rise this big is a swipe up, even from below
+    RISE_S = 0.6         # ... within this long
+    DOWN_WAIT_S = 0.25   # a swipe down must stay in view this long (lowering to rest leaves)
+    REST_Y = 0.88        # below this (picture height) the hand is leaving at the bottom
 
     def __init__(self, log):
         self.log = log
@@ -694,10 +698,35 @@ class DesktopSlide:
         self.moved = False
         self.used = False      # changed desktop in this pose: no app switcher until it ends
         self.gap = False       # hand missed since the last four/open frame
+        from collections import deque
+        self.track = deque(maxlen=30)   # (time, x, y) of this four-finger pose
+        self.down_t = None     # swipe down seen, waiting to see the hand stay
 
     def update(self, now, raw, current, anchor, allowed):
         if self.used and (anchor is None or current not in ("four", "open_palm")) and raw not in ("four", "open_palm"):
             self.used = False
+        pose = raw in ("four", "open_palm") and anchor is not None
+        # The rise is tracked even before the hand counts as settled: raising four fingers
+        # from below the picture is itself the swipe up.
+        if pose:
+            if self.track and (now - self.track[-1][0] > self.LOST_S or math.hypot(
+                    anchor[0] - self.track[-1][1], anchor[1] - self.track[-1][2]) > 2 * self.JUMP):  # a fast swipe moves ~0.08 a frame
+                self.track.clear()
+            self.track.append((now, anchor[0], anchor[1]))
+        elif now - (self.track[-1][0] if self.track else 0) > self.LOST_S:
+            self.track.clear()
+        if self.down_t is not None:
+            # Lowering the hand to rest looks like a swipe down. A real one ends with the
+            # four fingers still in view; going to rest, the hand leaves or curls.
+            if not allowed or not pose or anchor[1] > self.REST_Y:
+                self.down_t = None
+                self.log("Four fingers down ignored: hand lowered to rest")
+            elif now - self.down_t >= self.DOWN_WAIT_S:
+                self.down_t = None
+                pyautogui.hotkey("win", "d")
+                self.last, self.used = now, True
+                self.log("Four fingers down → show desktop")
+            return
         if not allowed:
             self.on, self.x0, self.moved, self.vdone = 0, None, False, False
             return
@@ -728,6 +757,14 @@ class DesktopSlide:
         elif now - self.seen > self.LOST_S:
             self.on, self.x0, self.moved, self.vdone, self.prev = 0, None, False, False, None
             return
+        if pose and not self.vdone and self.on >= self.START_FRAMES and now - self.last >= self.GAP_S:
+            low = max((p for p in self.track if now - p[0] <= self.RISE_S), key=lambda p: p[2])
+            rise = low[2] - anchor[1]
+            if rise >= self.RISE and rise > 1.5 * abs(anchor[0] - low[1]):
+                pyautogui.hotkey("win", "tab")
+                self.vdone, self.last, self.used = True, now, True
+                self.log("Four fingers up → all windows (Task View)")
+                return
         if self.x0 is None or anchor is None:
             return
         d = anchor[0] - self.x0
@@ -736,10 +773,13 @@ class DesktopSlide:
             self.moved = True
         # up / down: mostly vertical travel (y grows downward in the picture)
         if not self.vdone and abs(dy) >= self.V_STEP and abs(dy) > 1.5 * abs(d) and now - self.last >= self.GAP_S:
-            up = dy < 0
-            pyautogui.hotkey("win", "tab") if up else pyautogui.hotkey("win", "d")
-            self.vdone, self.last, self.used = True, now, True
-            self.log("Four fingers up → all windows (Task View)" if up else "Four fingers down → show desktop")
+            self.vdone = True
+            if dy < 0:
+                pyautogui.hotkey("win", "tab")
+                self.last, self.used = now, True
+                self.log("Four fingers up → all windows (Task View)")
+            else:
+                self.down_t = now      # confirmed (or dropped) over the next frames
             return
         if self.vdone:
             return          # finishing an up/down swipe: no sideways desktop change

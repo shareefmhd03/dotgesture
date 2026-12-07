@@ -83,6 +83,7 @@ DEFAULT_CONFIG = {
         "drag_start": 0.02,
         "drag_hold_ms": 300,
         "double_tap_ms": 700,
+        "face_lock": False,
         "scroll_speed": 18.0,
         "swipe_gestures": ["open_palm"],
         "desktop_slide": True,

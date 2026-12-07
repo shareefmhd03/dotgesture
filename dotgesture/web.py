@@ -84,6 +84,19 @@ def start_apps():
         return _apps_cache
 
 
+class _OwnPort(ThreadingHTTPServer):
+    """An HTTP server that owns its port. Python's default lets another program on
+    Windows bind the same port too (SO_REUSEADDR) and take over some of the window's
+    requests; exclusive use stops that."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        import socket
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Server:
     def __init__(self, cfg, engine, on_quit=None):
         self.cfg, self.engine, self.on_quit = cfg, engine, on_quit
@@ -94,7 +107,7 @@ class Server:
         handler = self._handler()
         for port in (4790, 4791, 4792, 0):
             try:
-                self.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
+                self.httpd = _OwnPort(("127.0.0.1", port), handler)
                 break
             except OSError:
                 continue
@@ -133,6 +146,9 @@ class Server:
             "recording": rec, "result": e.record_result, "log_count": e.log_count,
             "settings": cfg.settings, "profiles": cfg.data["profiles"],
             "custom": {k: len(v) for k, v in cfg.custom.items()}, "version": cfg.version,
+            "face": {"available": e.face.available, "enrolled": e.face.enrolled,
+                     "teaching": max(0.0, e.face.teach["end"] - time.perf_counter()) if e.face.teach else None,
+                     "result": e.face.result, "locked": bool(st.get("locked")), "seen": bool(st.get("face"))},
         }
         if with_logs:
             out["logs"] = list(e.logs)[::-1]
@@ -204,6 +220,16 @@ class Server:
                 e.start()
             e.record(name)
             return {"ok": True, "name": name}
+        elif path == "/api/face/teach":
+            if not e.face.available:
+                return {"ok": False, "error": "The face models are missing from this install."}
+            if not e.running:
+                e.start()
+            e.face.start_teach(time.perf_counter())
+        elif path == "/api/face/forget":
+            e.face.forget()
+            cfg.settings["face_lock"] = False
+            cfg.save()
         elif path == "/api/custom/delete":
             n = body.get("name")
             with cfg.lock:

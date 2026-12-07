@@ -130,6 +130,29 @@ async function poll() {
   setTimeout(poll, document.hidden ? 1000 : 200);
 }
 
+let faceResultShown = null;
+function renderFace() {
+  const f = S.face; if (!f) return;
+  const box = $("faceLock");
+  box.disabled = !f.enrolled || !f.available;
+  if (fresh(box)) box.checked = !!S.settings.face_lock && f.enrolled;
+  $("faceForget").disabled = !f.enrolled;
+  $("faceTeach").disabled = !f.available || f.teaching != null;
+  $("faceTeach").textContent = f.teaching != null ? `Look at the camera… ${Math.ceil(f.teaching)}` : f.enrolled ? "Teach again" : "Teach my face";
+  $("faceInfo").textContent = !f.available ? "The face models are missing from this install."
+    : !f.enrolled ? "First teach it your face: sit alone in front of the camera, with some light on you."
+    : S.settings.face_lock ? (f.locked ? "Locked right now: your face isn't in view." : "On. Only your hands are followed.")
+    : "Your face is learned. Turn the switch on to lock gestures to you.";
+  if (f.result && f.result !== faceResultShown && JSON.stringify(f.result) !== JSON.stringify(faceResultShown)) {
+    faceResultShown = f.result; toast(f.result.msg);
+  }
+}
+$("faceLock").addEventListener("change", (e) => { touched.set(e.target, Date.now()); setSettings({ face_lock: e.target.checked }); });
+$("faceTeach").onclick = async () => { const r = await api("/api/face/teach", {}); if (r && r.ok === false) toast(r.error); };
+$("faceForget").onclick = () => {
+  if (confirm("Forget your face? The saved face numbers are deleted and Face lock turns off.")) api("/api/face/forget", {});
+};
+
 function render(withLogs) {
   if (S.app && S.app !== "-") seenApps.add(S.app.replace(" (default)", ""));
   renderStatus();
@@ -140,6 +163,7 @@ function render(withLogs) {
   }
   renderCheat();
   renderTeach();
+  renderFace();
   if (withLogs && S.log_count !== lastLogCount) {
     lastLogCount = S.log_count;
     $("log").textContent = (S.logs || []).join("\n") || "Nothing yet.";
@@ -152,6 +176,7 @@ function renderStatus() {
   if (S.error) { p.className = "pill error"; p.textContent = "Camera problem"; }
   else if (!S.running) { p.className = "pill"; p.textContent = "Camera off"; }
   else if (S.paused) { p.className = "pill warn"; p.textContent = "Paused"; }
+  else if (S.face && S.face.locked) { p.className = "pill warn"; p.textContent = "Locked: not you"; }
   else { p.className = "pill ok"; p.textContent = S.hand ? "Watching your hand" : "Watching"; }
   $("camBtn").textContent = S.running ? "Stop camera" : "Start camera";
   $("pauseBtn").textContent = S.paused ? "Resume" : "Pause";
@@ -170,7 +195,7 @@ function renderStatus() {
 
   const chip = $("gestureChip");
   const g = S.gesture;
-  chip.textContent = !S.running ? "Camera off" : S.paused ? "Paused" : g !== "-" ? `${GLYPH[g] || "★"}  ${gname(g)}` : S.hand ? "Hand seen" : "No hand in view";
+  chip.textContent = !S.running ? "Camera off" : S.paused ? "Paused" : S.face && S.face.locked ? "🔒 Locked: your face isn't in view" : g !== "-" ? `${GLYPH[g] || "★"}  ${gname(g)}` : S.hand ? "Hand seen" : "No hand in view";
   chip.classList.toggle("active", S.running && !S.paused && g !== "-");
   const app = S.app || "-";
   $("profileChip").textContent = app === "-" || app.includes("(default)") ? "All apps" : "Set: " + appName(app);

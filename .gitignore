@@ -7,3 +7,5 @@ packaging/build/
 # personal settings and taught gestures (created on first run)
 config.json
 custom_gestures.json
+# your learned face (numbers only) - never commit or ship
+owner_face.json

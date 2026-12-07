@@ -33,53 +33,6 @@ def _subset(res, keep):
                   hand_world_landmarks=pick(getattr(res, "hand_world_landmarks", None) or []))
 
 
-class FaceZone:
-    """Where your head is, so a hand resting on your face or head isn't read as a gesture.
-
-    Uses OpenCV's built-in face finder (it ships inside OpenCV: nothing is downloaded)
-    on a tiny grey copy of the frame, a few times a second. Only the rectangle's position
-    is kept, in memory; nothing about the face is stored or sent anywhere. A hand covering
-    the face hides it from the finder, so the last rectangle is kept for a while."""
-
-    EVERY_S = 0.5      # how often to look for the face
-    KEEP_S = 8.0       # how long a face rectangle stays valid without being seen again
-
-    def __init__(self):
-        self.box, self.box_t, self.last = None, -100.0, -100.0
-        self.cascade = None
-        try:
-            c = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades,
-                                                   "haarcascade_frontalface_default.xml"))
-            self.cascade = None if c.empty() else c
-        except Exception:
-            pass
-
-    def update(self, frame, now, idle=False):
-        # no hand around: look only now and then, to save battery
-        if self.cascade is None or now - self.last < (2.0 if idle else self.EVERY_S):
-            return
-        self.last = now
-        W, H = 200, 150
-        small = cv2.equalizeHist(cv2.cvtColor(cv2.resize(frame, (W, H)), cv2.COLOR_BGR2GRAY))  # dim rooms
-        faces = self.cascade.detectMultiScale(small, 1.12, 5, minSize=(22, 22))
-        if len(faces):
-            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-            self.found_once = self.box is None and not getattr(self, "found_once", False)
-            self.box, self.box_t = (x / W, y / H, w / W, h / H), now
-
-    def hand_at_face(self, lm, now):
-        """True if the hand sits on the face or head: most of it inside the head area,
-        and about as big as the face (a hand held up toward the camera looks bigger)."""
-        if self.box is None or now - self.box_t > self.KEEP_S:
-            return False
-        x, y, w, h = self.box
-        x0, x1 = x - 0.35 * w, x + 1.35 * w          # cheeks and ears
-        y0, y1 = y - 0.7 * h, y + 1.3 * h            # top of the head to the chin
-        inside = sum(1 for p in lm if x0 <= p[0] <= x1 and y0 <= p[1] <= y1) / len(lm)
-        size = math.dist(lm[0][:2], lm[9][:2])
-        return inside >= 0.6 and size < 1.1 * h
-
-
 def hand_cut_off(lm, margin=0.0):
     """True when part of the hand is outside the picture: its finger readings are guesses."""
     return any(x < -margin or x > 1 + margin or y < -margin or y > 1 + margin for x, y, _ in lm)
@@ -157,6 +110,8 @@ class Engine:
         self.recording = None        # dict while teaching a gesture
         self.record_result = None    # outcome of the last teaching, for the GUI
         self.error = None
+        from .facelock import FaceGuard
+        self.face = FaceGuard(self.log)  # face lock (gestures only for the owner)
 
     # ---- public API ----------------------------------------------------------------
     def log(self, msg):
@@ -261,8 +216,9 @@ class Engine:
         switcher = actions.AppSwitcher(self.log)
         desk = actions.DesktopSlide(self.log)
         intent = IntentGate()      # a gesture you made, or just a hand passing by?
-        face = FaceZone()          # hands resting on your face or head are not gestures
+        face = self.face           # face lock, and hands resting on your face are not gestures
         face_note = -100.0
+        locked = False
         swipe2 = SwipeDetector()   # two fingers (peace) sideways: Back / Forward
         grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
@@ -329,11 +285,26 @@ class Engine:
                                     two_mode, two_seen, res = True, now, res2
                         if res.hand_landmarks:
                             found = res
-                    face.update(frame, now, idle=now - last_seen > 3)
-                    if getattr(face, "found_once", False):
-                        face.found_once = False
-                        self.log("Face area found: hands resting on your face or head are ignored")
-                    self.status["face"] = face.box is not None and now - face.box_t < face.KEEP_S
+                    lock_on = bool(s.get("face_lock")) and face.enrolled
+                    face.update(frame, now, idle=now - last_seen > 3 and not lock_on, check_owner=lock_on)
+                    self.status["face"] = now - face.faces_t < face.KEEP_S
+                    if lock_on and not face.owner_present(now):
+                        # Face lock: nobody's hands count until the owner is in view.
+                        if found and not locked:
+                            self.log("Face lock: not you, or your face isn't in view - ignoring hands")
+                        locked = True
+                        found = None
+                        if fast.g is not None:
+                            fast.release(glide)
+                    elif locked:
+                        locked = False
+                        self.log("Face lock: it's you - gestures on")
+                    self.status["locked"] = locked
+                    if found and lock_on and fast.g is None:
+                        mine = [k for k, h in enumerate(found.hand_landmarks)
+                                if face.hand_is_owners([(p.x, p.y) for p in h], now)]
+                        if len(mine) < len(found.hand_landmarks):
+                            found = _subset(found, mine) if mine else None
                     if found and fast.g is None and not grab.active:
                         # A hand on your face or head (resting your chin, scratching, fixing
                         # your hair) is not a gesture: treat it as no hand at all.
@@ -530,7 +501,7 @@ class Engine:
                         "p": round(builtin.p_idx, 3) if lm is not None and builtin.p_idx is not None else None,
                         "th": round(builtin.thumb_across, 2) if lm is not None and builtin.thumb_across is not None else None,
                         "flat": builtin.flat if lm is not None else None,
-                        "face": face.box is not None and now - face.box_t < face.KEEP_S})
+                        "face": now - face.faces_t < face.KEEP_S, "locked": locked})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,

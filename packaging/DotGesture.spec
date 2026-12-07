@@ -8,6 +8,8 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [
     (os.path.join(ROOT, "dotgesture", "ui"), os.path.join("dotgesture", "ui")),
     (os.path.join(ROOT, "models", "hand_landmarker.task"), "models"),
+    (os.path.join(ROOT, "models", "face_detection_yunet_2023mar.onnx"), "models"),    # face lock
+    (os.path.join(ROOT, "models", "face_recognition_sface_2021dec.onnx"), "models"),
     (os.path.join(ROOT, "assets", "icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "app.ico"), "assets"),
 ]

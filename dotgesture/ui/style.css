@@ -294,3 +294,6 @@ dialog[open] { animation: pop .16s ease; }
   .nav { justify-content: center; font-size: 0; } .nav .ico { font-size: 17px; }
   .brand h1, .side-foot .row .btn { font-size: 0; }
 }
+
+.row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.switch:disabled { opacity: .45; cursor: not-allowed; }

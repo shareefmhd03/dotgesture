@@ -12,7 +12,7 @@ from mediapipe.tasks.python import vision
 
 from . import actions, boost
 from .config import APP_DIR, MODEL_PATH, MODEL_URL
-from .gestures import (BuiltinClassifier, CustomClassifier, OneEuro, Stabilizer,
+from .gestures import (BuiltinClassifier, CustomClassifier, IntentGate, OneEuro, Stabilizer,
                        SwipeDetector, Trackpad, features, finger_weight, knuckle_anchor,
                        palm_anchor)
 
@@ -200,6 +200,7 @@ class Engine:
         dispatcher = actions.Dispatcher(self.cfg, self.log, self.toggle_pause)
         switcher = actions.AppSwitcher(self.log)
         desk = actions.DesktopSlide(self.log)
+        intent = IntentGate()      # a gesture you made, or just a hand passing by?
         swipe2 = SwipeDetector()   # two fingers (peace) sideways: Back / Forward
         grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
@@ -340,6 +341,7 @@ class Engine:
                         prev_p = prev_p_frame
                     prev_p_frame = (builtin.p_idx, now) if found and builtin.p_idx is not None else None
                     self.status["hand"] = lm is not None
+                    intent.update(now, raw, lm is not None)
 
                     # gesture lifecycle ------------------------------------------------
                     act = dispatcher.active
@@ -372,6 +374,13 @@ class Engine:
                                 # you are moving the cursor or clicking, or just were, those
                                 # aren't volume or play/pause requests.
                                 m = None
+                            if (m and m.get("action") not in ("none", "mouse", "scroll", "app_switch")
+                                    and not intent.formed_into(g)):
+                                # The hand came into view already in this shape (a resting
+                                # fist, a raised open hand): not a request. Make some other
+                                # shape first, then this one.
+                                self.log(f"{g} ignored: hand arrived like that")
+                                m = None
                             if (m and m.get("action") == "app_switch") or switcher.open                                     or g == switcher.suppress or grab.active or g == grab.suppress:
                                 m = None   # the app switcher / window grab (below) handle these
                             if (m and m.get("action") not in ("none", "mouse")  # mouse: fast path below
@@ -397,7 +406,8 @@ class Engine:
                                builtin.p_idx if lm is not None else None,
                                builtin2.p_idx if second_hand else None, s["pinch_off"])
                     click_ok = (not self.paused and not in_scroll and not two.busy
-                                and now >= pointer_block_until - 0.1)
+                                and now >= pointer_block_until - 0.1
+                                and (fast.g is not None or intent.settled(now)))  # not as the hand arrives
                     # Second hand in view: a pinch waits a little longer before clicking, so
                     # pinching both hands to zoom (one a moment after the other) isn't a click.
                     # Not while snipping after a two-hand L: then the drag must start at once.
@@ -410,7 +420,8 @@ class Engine:
                     # four fingers sliding sideways: next / previous virtual desktop --------
                     desk.update(now, raw, stab.current, anchor,
                                 s.get("desktop_slide", True) and not self.paused and fast.g is None
-                                and not grab.active and not switcher.open and not second_hand)
+                                and not grab.active and not switcher.open and not second_hand
+                                and intent.formed_into("four", "open_palm"))
                     if desk.busy:
                         swipe._reset()
 
@@ -425,7 +436,8 @@ class Engine:
                                     not self.paused and fast.g is None and not grab.active
                                     and not second_hand and not two.busy   # two-hand gestures
                                     and now - grab.ended > 1.0 and not desk.busy
-                                    and (switcher.open or now - cursor_t >= 0.6))
+                                    and (switcher.open or now - cursor_t >= 0.6)
+                                    and (switcher.open or intent.formed_into(*sw_gs, "four")))
                     if switcher.open:
                         swipe._reset()   # sliding to choose an app isn't a swipe
 
@@ -437,7 +449,8 @@ class Engine:
                         "cur_t": round(now - cursor_t, 2), "sw": switcher.open,
                         "hold": round(now - switcher.hold[0], 2) if switcher.hold else None,
                         "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g,
-                        "raw2": raw2, "zoom": two.zooming})
+                        "raw2": raw2, "zoom": two.zooming,
+                        "p": round(builtin.p_idx, 3) if lm is not None and builtin.p_idx is not None else None})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,

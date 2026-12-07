@@ -278,7 +278,7 @@ const ADV = [
   ["smoothing", "Smoothing when slow (higher = snappier)"], ["responsiveness", "Snappiness when fast"],
   ["pointer_jitter", "Shake filter"], ["finger_weight", "Fingertip share of cursor steering (0–1)"], ["pointer_grace_ms", "Keep tracking through dropouts (ms)", "int"],
   ["click_frames", "Frames before a pinch clicks", "int"], ["click_rollback_ms", "Click where the cursor was (ms ago)", "int"],
-  ["drag_start", "Hand movement that starts a drag"], ["drag_hold_ms", "Or hold the pinch this long to drag (ms)", "int"],
+  ["drag_start", "Hand movement that starts a drag"], ["drag_hold_ms", "Or hold the pinch this long to drag (ms)", "int"], ["double_tap_ms", "Second tap within this long = double-click (ms)", "int"],
   ["pinch_on", "Pinch closes below"], ["pinch_off", "Pinch opens above"],
   ["stable_frames", "Frames before a gesture counts", "int"], ["release_frames", "Frames before a gesture ends", "int"],
   ["repeat_ms", "Repeat interval (ms)", "int"], ["custom_threshold", "Taught-gesture strictness (lower = stricter)"],

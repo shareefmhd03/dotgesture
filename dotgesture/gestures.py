@@ -181,6 +181,49 @@ def finger_states_3d(wl, prev=None):
     return states
 
 
+class IntentGate:
+    """Tells a deliberate gesture from a hand that just happens to be in view.
+
+    Measured on the user's accidental triggers: a hand coming into view is usually
+    already in some shape (a loose fist, an open hand) and that shape fired at once;
+    clicks fired 0.05 s after the hand appeared. People *form* a gesture: the hand is in
+    view first, in some other shape, and then changes into it. So:
+    - nothing clicks until the hand has been in view for ARRIVE_S;
+    - a command gesture counts only if, since the hand arrived, it was first seen
+      holding some other shape for at least FORM_S."""
+
+    ARRIVE_S = 0.3     # hand in view this long before it may click
+    FORM_S = 0.2       # another shape held this long before a command gesture
+    GONE_S = 0.3       # hand missing this long: it left (the next one is a new arrival)
+
+    def __init__(self):
+        self.arrived = None
+        self.gone = None
+        self.pose, self.pose_t = "-", 0.0
+        self.formed = set()      # shapes held for FORM_S since the hand arrived
+
+    def update(self, now, raw, present):
+        if not present:
+            self.gone = self.gone or now
+            if now - self.gone > self.GONE_S:
+                self.arrived, self.formed, self.pose = None, set(), "-"
+            return
+        self.gone = None
+        if self.arrived is None:
+            self.arrived, self.pose, self.pose_t = now, raw, now
+        if raw != self.pose:
+            self.pose, self.pose_t = raw, now
+        elif now - self.pose_t >= self.FORM_S:
+            self.formed.add(raw)
+
+    def settled(self, now):
+        return self.arrived is not None and now - self.arrived >= self.ARRIVE_S
+
+    def formed_into(self, *gestures):
+        """Was the hand seen holding some other shape first?"""
+        return bool(self.formed - set(gestures))
+
+
 PINCH_REOPEN = 0.09  # how far a pinch must open (or close again) relative to its extreme
 
 
@@ -192,6 +235,7 @@ class BuiltinClassifier:
         self.p_idx = None
         self.p_ext = None    # tightest pinch while pinched / widest opening since release
         self.pinch_age = 0   # frames the current pinch has lasted
+        self.rel_age = 99    # frames since the last pinch let go
         self.bends = [1.0] * 4
 
     def _pinch_state(self, p, pinch_on, pinch_off):
@@ -207,10 +251,15 @@ class BuiltinClassifier:
             quick = self.pinch_age <= 6
             if p > pinch_off or (quick and p > pinch_on and p > self.p_ext + PINCH_REOPEN):
                 self.p_ext = p
+                self.rel_age = 0
                 return False
             return True
+        self.rel_age += 1
         self.p_ext = p if self.p_ext is None else max(self.p_ext, p)
-        if p < pinch_on and (p < pinch_on - PINCH_REOPEN or p < self.p_ext - PINCH_REOPEN):
+        # The second tap of a double-tap comes right after the first, with the fingers
+        # only half open between them: let it close again a little more easily.
+        again = PINCH_REOPEN if self.rel_age > 10 else 0.07
+        if p < pinch_on and (p < pinch_on - PINCH_REOPEN or p < self.p_ext - again):
             self.p_ext = p
             self.pinch_age = 0
             return True

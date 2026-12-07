@@ -323,6 +323,7 @@ class FastMouse:
         self.t = 0.0
         self.anchor0 = None
         self.last_click = None   # (time, gesture, x, y, anchor) for double-clicks
+        self.last_up = None      # when that click's fingers opened again
         from collections import deque
         self.p_hist = deque(maxlen=20)   # (time, pinch distance)
         self.settle = None       # (until, anchor): cursor held still just after a click
@@ -333,6 +334,10 @@ class FastMouse:
         if self.down:
             pyautogui.mouseUp(button=self.button)
             self.log(f"{self.g} → {self.button} click" if self.frozen else f"{self.g} → drop")
+        if self.frozen:
+            self.last_up = now if now is not None else time.perf_counter()
+        else:
+            self.last_click = None          # that press became a drag: not half a double-click
         if self.frozen and now is not None:
             # A plain click: opening the fingers jiggles the hand, so keep the cursor where
             # it clicked a moment longer (a second tap then lands on the same spot).
@@ -408,7 +413,10 @@ class FastMouse:
         else:
             self.cand, self.on = raw, 1
         lc = self.last_click
-        second = lc is not None and lc[1] == raw and now - lc[0] < double_click_time()
+        # A double-tap with the fingers is slower than a double-click with a mouse button:
+        # count the second tap from when the first one let go, with our own (longer) window.
+        second = (lc is not None and lc[1] == raw and self.last_up is not None
+                  and now - self.last_up < s.get("double_tap_ms", 700) / 1000)
         needed = s.get("click_frames", 2)
         if second:
             needed = 1                      # second tap of a double-click: no waiting
@@ -418,28 +426,36 @@ class FastMouse:
             return
         self.button, self.mode = _parse_mouse(m.get("value"))
         cx, cy = cursor_pos()
-        # same spot only if the hand itself stayed put between the taps
-        hand_still = anchor and lc and lc[4] and math.hypot(anchor[0] - lc[4][0], anchor[1] - lc[4][1]) < 0.012
-        if second and hand_still and math.hypot(cx - lc[2], cy - lc[3]) < 30:
-            glide.snap(lc[2], lc[3])        # exactly where the first click was
+        # Windows only pairs two clicks within a couple of pixels; tapping twice always
+        # nudges the hand, so a second tap near the first goes exactly onto its spot.
+        if second and math.hypot(cx - lc[2], cy - lc[3]) < 45:
+            glide.snap(lc[2], lc[3])
         else:
+            second = False
             began = self._closing_since(now)
             back = max(s.get("click_rollback_ms", 150) / 1000, time.perf_counter() - began + 0.02)
             glide.rollback(min(back, 0.5))
         self.settle = None
         glide.freeze()
         x, y = cursor_pos()
-        self.last_click = (now, raw, x, y, anchor)
+        if second and self.mode != "double" and now - lc[0] > double_click_time() - 0.03:
+            # Too slow for Windows to pair with the first click: click once more right
+            # here, so this press arrives straight after a click and counts as the double.
+            pyautogui.click(button=self.button)
+        self.last_click = None if second else (now, raw, x, y, anchor)   # a third tap starts over
+        self.last_up = None
         self.g, self.t, self.anchor0, self.off = raw, now, anchor, 0
         self.lost = 0
         self.frozen = True
         if self.mode in ("click", "double"):
             (pyautogui.doubleClick if self.mode == "double" else pyautogui.click)(button=self.button)
-            self.log(f"{raw} → {self.button} {self.mode}")
+            self.log(f"{raw} → {self.button} {'double' if second else self.mode}")
             self.down = False
         else:  # drag / click_drag: real press now, release when the pinch opens
             pyautogui.mouseDown(button=self.button)
             self.down = True
+            if second:
+                self.log(f"{raw} → {self.button} double-click")
 
 
 _glide = None
@@ -665,6 +681,7 @@ class DesktopSlide:
     MOVE_MIN = 0.03      # frame widths: past this the hand is sliding, not resting
     V_STEP = 0.12        # frame heights of up/down travel for Task View / show desktop
     CALM_STEP = 0.015    # frame widths per frame: slower than this the hand is "still"
+    JUMP = 0.08          # one frame moving further than this is a re-detection, not a slide
 
     def __init__(self, log):
         self.log = log
@@ -676,6 +693,7 @@ class DesktopSlide:
         self.last = -10.0
         self.moved = False
         self.used = False      # changed desktop in this pose: no app switcher until it ends
+        self.gap = False       # hand missed since the last four/open frame
 
     def update(self, now, raw, current, anchor, allowed):
         if self.used and (anchor is None or current not in ("four", "open_palm")) and raw not in ("four", "open_palm"):
@@ -686,8 +704,17 @@ class DesktopSlide:
         # The tucked thumb is hard to see, especially while the hand moves: a four-finger
         # slide reads four / open / four / open. So once "four" has been seen a couple of
         # times, an open hand counts as the same pose until the hand changes shape.
+        if anchor is None:
+            self.gap = True
         if raw in ("four", "open_palm") and anchor is not None:
             self.seen = now
+            # Lost and found again, or found far away in one frame: the tracker picked the
+            # hand up somewhere new (or a sweeping arm). That jump isn't a slide, so start
+            # over from a still moment.
+            if self.x0 is not None and (self.gap or (self.prev is not None and math.hypot(
+                    anchor[0] - self.prev[0], anchor[1] - self.prev[1]) > self.JUMP)):
+                self.x0 = None
+            self.gap = False
             if raw == "four":
                 self.on += 1
             if self.x0 is None and self.on >= self.START_FRAMES:

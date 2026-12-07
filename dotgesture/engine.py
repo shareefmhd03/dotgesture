@@ -450,7 +450,8 @@ class Engine:
                         "hold": round(now - switcher.hold[0], 2) if switcher.hold else None,
                         "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g,
                         "raw2": raw2, "zoom": two.zooming,
-                        "p": round(builtin.p_idx, 3) if lm is not None and builtin.p_idx is not None else None})
+                        "p": round(builtin.p_idx, 3) if lm is not None and builtin.p_idx is not None else None,
+                        "th": round(builtin.thumb_across, 2) if lm is not None and builtin.thumb_across is not None else None})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,

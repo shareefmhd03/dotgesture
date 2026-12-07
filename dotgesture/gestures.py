@@ -237,6 +237,7 @@ class BuiltinClassifier:
         self.pinch_age = 0   # frames the current pinch has lasted
         self.rel_age = 99    # frames since the last pinch let go
         self.bends = [1.0] * 4
+        self.thumb_across = None   # with four fingers up: where the thumb tip sits (see classify)
 
     def _pinch_state(self, p, pinch_on, pinch_off):
         """Pinch with relative hysteresis: a quick tap-tap never opens the fingers wide,
@@ -304,7 +305,20 @@ class BuiltinClassifier:
         if idx_close and mid_close:  # both touching: the closer one wins
             idx_close, mid_close = p_idx <= p_mid, p_mid < p_idx
         self.pinching, self.pinching_mid = idx_close, mid_close
+        thumb_was = self.fingers[0]
         f = finger_states_3d(wl, self.fingers) if wl else finger_states(lm)
+        self.thumb_across = None
+        if wl and all(f[1:]):
+            # Four fingers up: the thumb test above looks for a thumb lying against curled
+            # fingers, so a thumb folded onto the palm under straight fingers read as "out"
+            # and four fingers came out as an open hand. Instead, measure where the thumb
+            # tip sits along the line of knuckles, index (0) to pinky (1): out to the side
+            # is below 0, folded onto the palm is above it.
+            ax = [wl[17][i] - wl[5][i] for i in range(3)]
+            n2 = sum(x * x for x in ax) or 1e-9
+            across = sum((wl[4][i] - wl[5][i]) * ax[i] for i in range(3)) / n2
+            self.thumb_across = across
+            f[0] = across < (-0.2 if thumb_was else -0.3)
         self.fingers = f
         if wl:
             self.bends = [_cos(wl[a], wl[b], wl[c], wl[d]) for a, b, c, d in FINGER_JOINTS]

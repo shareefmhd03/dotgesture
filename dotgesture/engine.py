@@ -1,4 +1,5 @@
 """Camera loop: capture → hand landmarks → gesture → actions, plus the preview frame."""
+import math
 import os
 import random
 import threading
@@ -18,6 +19,65 @@ from .gestures import (BuiltinClassifier, CustomClassifier, IntentGate, OneEuro,
 
 POINTER_LIKE = ("point", "L", "pinch", "pinch_middle")
 STEADY_SPEED = 0.9   # palm speed (frame widths/s) above which no new gesture may start
+
+
+class _Hands:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def _subset(res, keep):
+    """The detection result with only the hands in `keep`."""
+    pick = lambda lst: [lst[k] for k in keep if k < len(lst)]
+    return _Hands(hand_landmarks=pick(res.hand_landmarks), handedness=pick(res.handedness or []),
+                  hand_world_landmarks=pick(getattr(res, "hand_world_landmarks", None) or []))
+
+
+class FaceZone:
+    """Where your head is, so a hand resting on your face or head isn't read as a gesture.
+
+    Uses OpenCV's built-in face finder (it ships inside OpenCV: nothing is downloaded)
+    on a tiny grey copy of the frame, a few times a second. Only the rectangle's position
+    is kept, in memory; nothing about the face is stored or sent anywhere. A hand covering
+    the face hides it from the finder, so the last rectangle is kept for a while."""
+
+    EVERY_S = 0.5      # how often to look for the face
+    KEEP_S = 8.0       # how long a face rectangle stays valid without being seen again
+
+    def __init__(self):
+        self.box, self.box_t, self.last = None, -100.0, -100.0
+        self.cascade = None
+        try:
+            c = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades,
+                                                   "haarcascade_frontalface_default.xml"))
+            self.cascade = None if c.empty() else c
+        except Exception:
+            pass
+
+    def update(self, frame, now, idle=False):
+        # no hand around: look only now and then, to save battery
+        if self.cascade is None or now - self.last < (2.0 if idle else self.EVERY_S):
+            return
+        self.last = now
+        W, H = 200, 150
+        small = cv2.equalizeHist(cv2.cvtColor(cv2.resize(frame, (W, H)), cv2.COLOR_BGR2GRAY))  # dim rooms
+        faces = self.cascade.detectMultiScale(small, 1.12, 5, minSize=(22, 22))
+        if len(faces):
+            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+            self.found_once = self.box is None and not getattr(self, "found_once", False)
+            self.box, self.box_t = (x / W, y / H, w / W, h / H), now
+
+    def hand_at_face(self, lm, now):
+        """True if the hand sits on the face or head: most of it inside the head area,
+        and about as big as the face (a hand held up toward the camera looks bigger)."""
+        if self.box is None or now - self.box_t > self.KEEP_S:
+            return False
+        x, y, w, h = self.box
+        x0, x1 = x - 0.35 * w, x + 1.35 * w          # cheeks and ears
+        y0, y1 = y - 0.7 * h, y + 1.3 * h            # top of the head to the chin
+        inside = sum(1 for p in lm if x0 <= p[0] <= x1 and y0 <= p[1] <= y1) / len(lm)
+        size = math.dist(lm[0][:2], lm[9][:2])
+        return inside >= 0.6 and size < 1.1 * h
 
 
 def hand_cut_off(lm, margin=0.0):
@@ -201,6 +261,8 @@ class Engine:
         switcher = actions.AppSwitcher(self.log)
         desk = actions.DesktopSlide(self.log)
         intent = IntentGate()      # a gesture you made, or just a hand passing by?
+        face = FaceZone()          # hands resting on your face or head are not gestures
+        face_note = -100.0
         swipe2 = SwipeDetector()   # two fingers (peace) sideways: Back / Forward
         grab = actions.WindowGrab(self.log)
         sw, sh = actions.screen_size()
@@ -267,6 +329,21 @@ class Engine:
                                     two_mode, two_seen, res = True, now, res2
                         if res.hand_landmarks:
                             found = res
+                    face.update(frame, now, idle=now - last_seen > 3)
+                    if getattr(face, "found_once", False):
+                        face.found_once = False
+                        self.log("Face area found: hands resting on your face or head are ignored")
+                    self.status["face"] = face.box is not None and now - face.box_t < face.KEEP_S
+                    if found and fast.g is None and not grab.active:
+                        # A hand on your face or head (resting your chin, scratching, fixing
+                        # your hair) is not a gesture: treat it as no hand at all.
+                        keep = [k for k, h in enumerate(found.hand_landmarks)
+                                if not face.hand_at_face([(p.x, p.y) for p in h], now)]
+                        if len(keep) < len(found.hand_landmarks):
+                            if now - face_note > 10:
+                                face_note = now
+                                self.log("Hand at your face: ignored")
+                            found = _subset(found, keep) if keep else None
 
                     if custom.version != self.cfg.version:
                         custom.rebuild(self.cfg.custom, self.cfg.version)
@@ -451,7 +528,9 @@ class Engine:
                         "fast": fast.g, "act": (dispatcher.active or {}).get("m", {}).get("gesture"), "swg": sw_g,
                         "raw2": raw2, "zoom": two.zooming,
                         "p": round(builtin.p_idx, 3) if lm is not None and builtin.p_idx is not None else None,
-                        "th": round(builtin.thumb_across, 2) if lm is not None and builtin.thumb_across is not None else None})
+                        "th": round(builtin.thumb_across, 2) if lm is not None and builtin.thumb_across is not None else None,
+                        "flat": builtin.flat if lm is not None else None,
+                        "face": face.box is not None and now - face.box_t < face.KEEP_S})
 
                     # window grab: point at a title bar, fist grabs, open hand drops ----
                     grab.update(now, raw, lm is not None, cursor_t,

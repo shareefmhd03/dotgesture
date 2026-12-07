@@ -415,7 +415,10 @@ class FastMouse:
         lc = self.last_click
         # A double-tap with the fingers is slower than a double-click with a mouse button:
         # count the second tap from when the first one let go, with our own (longer) window.
+        # (left button only: a right double-click is never wanted and touching the face
+        # once produced one)
         second = (lc is not None and lc[1] == raw and self.last_up is not None
+                  and _parse_mouse(m.get("value"))[0] == "left"
                   and now - self.last_up < s.get("double_tap_ms", 700) / 1000)
         needed = s.get("click_frames", 2)
         if second:

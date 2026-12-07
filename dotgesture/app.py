@@ -205,7 +205,7 @@ class App:
             "pid": os.getpid(), "time": time.time(), "camera": e.running, "paused": e.paused,
             "gesture": st["gesture"], "hand": st["hand"], "app": st["app"], "fps": round(st["fps"], 1),
             "error": e.error, "window": self.window_open, "port": self.server.port,
-            "log_count": e.log_count, "logs": list(e.logs)[-20:], "switch_gesture": st.get("switch_gesture"),
+            "log_count": e.log_count, "logs": list(e.logs)[-20:], "switch_gesture": st.get("switch_gesture"), "face": st.get("face"),
         })
 
     def tick(self):

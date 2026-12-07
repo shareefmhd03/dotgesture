@@ -238,6 +238,7 @@ class BuiltinClassifier:
         self.rel_age = 99    # frames since the last pinch let go
         self.bends = [1.0] * 4
         self.thumb_across = None   # with four fingers up: where the thumb tip sits (see classify)
+        self.flat = False          # 3D finger guess overruled by the flat picture this frame
 
     def _pinch_state(self, p, pinch_on, pinch_off):
         """Pinch with relative hysteresis: a quick tap-tap never opens the fingers wide,
@@ -307,6 +308,17 @@ class BuiltinClassifier:
         self.pinching, self.pinching_mid = idx_close, mid_close
         thumb_was = self.fingers[0]
         f = finger_states_3d(wl, self.fingers) if wl else finger_states(lm)
+        self.flat = False
+        if wl:
+            # MediaPipe's 3D guess sometimes straightens fingers that are curled toward the
+            # camera: the user's thumbs-up read as all four fingers straight (an open hand).
+            # In the flat picture those fingertips sit right by the knuckles. Fingers can
+            # point at the camera one at a time (pointing), but three or more "straight"
+            # fingers that all look folded in the picture means the 3D guess is wrong.
+            f2 = finger_states(lm)
+            if sum(f[1:]) >= 3 and not any(f2[1:]):
+                f = [f2[0] or f[0]] + f2[1:]
+                self.flat = True
         self.thumb_across = None
         if wl and all(f[1:]):
             # Four fingers up: the thumb test above looks for a thumb lying against curled
@@ -331,7 +343,7 @@ class BuiltinClassifier:
             return None
         key = tuple(int(x) for x in f)
         if key == (1, 0, 0, 0, 0):
-            if wl and max(self.bends) > 0.2:  # a finger half open: not a clean thumbs up/down
+            if wl and not self.flat and max(self.bends) > 0.2:  # a finger half open: not a clean thumbs up/down
                 return None
             if touching:    # thumb on the index finger: a pinch in progress, never a thumbs up
                 return None

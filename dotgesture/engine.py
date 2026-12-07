@@ -291,14 +291,14 @@ class Engine:
                     if lock_on and not face.owner_present(now):
                         # Face lock: nobody's hands count until the owner is in view.
                         if found and not locked:
-                            self.log("Face lock: not you, or your face isn't in view - ignoring hands")
+                            self.log("Face lock: no added person in view - ignoring hands")
                         locked = True
                         found = None
                         if fast.g is not None:
                             fast.release(glide)
                     elif locked:
                         locked = False
-                        self.log("Face lock: it's you - gestures on")
+                        self.log(f"Face lock: {', '.join(face.present_names(now))} - gestures on")
                     self.status["locked"] = locked
                     if found and lock_on and fast.g is None:
                         mine = [k for k, h in enumerate(found.hand_landmarks)

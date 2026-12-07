@@ -297,3 +297,6 @@ dialog[open] { animation: pop .16s ease; }
 
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
 .switch:disabled { opacity: .45; cursor: not-allowed; }
+.people { list-style: none; margin: 6px 0 8px; padding: 0; display: grid; gap: 6px; }
+.people li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line, #2a2a30); border-radius: 8px; }
+.row-btns input[type=text] { flex: 1; min-width: 120px; }

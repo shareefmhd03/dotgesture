@@ -136,22 +136,34 @@ function renderFace() {
   const box = $("faceLock");
   box.disabled = !f.enrolled || !f.available;
   if (fresh(box)) box.checked = !!S.settings.face_lock && f.enrolled;
-  $("faceForget").disabled = !f.enrolled;
   $("faceTeach").disabled = !f.available || f.teaching != null;
-  $("faceTeach").textContent = f.teaching != null ? `Look at the camera… ${Math.ceil(f.teaching)}` : f.enrolled ? "Teach again" : "Teach my face";
+  $("faceTeach").textContent = f.teaching != null ? `Look at the camera… ${Math.ceil(f.teaching)}` : "Add face";
+  const people = f.people || [];
+  const key = people.join("|");
+  if ($("facePeople").dataset.key !== key) {
+    $("facePeople").dataset.key = key;
+    $("facePeople").innerHTML = people.map((n) => `<li><span>${esc(n)}</span><button class="btn ghost small" data-forget="${esc(n)}">Remove</button></li>`).join("");
+  }
   $("faceInfo").textContent = !f.available ? "The face models are missing from this install."
-    : !f.enrolled ? "First teach it your face: sit alone in front of the camera, with some light on you."
-    : S.settings.face_lock ? (f.locked ? "Locked right now: your face isn't in view." : "On. Only your hands are followed.")
-    : "Your face is learned. Turn the switch on to lock gestures to you.";
+    : !f.enrolled ? "Add your face first: type a name, sit alone in front of the camera with some light on you, press Add face."
+    : S.settings.face_lock ? (f.locked ? "Locked right now: no added person is in view." : "On. Only added people's hands are followed.")
+    : "Turn the switch on to let only these people use gestures. To add someone, type their name and have them sit alone in front of the camera.";
   if (f.result && f.result !== faceResultShown && JSON.stringify(f.result) !== JSON.stringify(faceResultShown)) {
     faceResultShown = f.result; toast(f.result.msg);
   }
 }
 $("faceLock").addEventListener("change", (e) => { touched.set(e.target, Date.now()); setSettings({ face_lock: e.target.checked }); });
-$("faceTeach").onclick = async () => { const r = await api("/api/face/teach", {}); if (r && r.ok === false) toast(r.error); };
-$("faceForget").onclick = () => {
-  if (confirm("Forget your face? The saved face numbers are deleted and Face lock turns off.")) api("/api/face/forget", {});
+$("faceTeach").onclick = async () => {
+  const name = $("faceName").value.trim() || "Me";
+  if ((S.face.people || []).includes(name) && !confirm(`${name} is already added. Replace their face?`)) return;
+  const r = await api("/api/face/teach", { name });
+  if (r && r.ok === false) toast(r.error); else $("faceName").value = "";
 };
+$("facePeople").addEventListener("click", (e) => {
+  const n = e.target.dataset.forget; if (!n) return;
+  const last = (S.face.people || []).length === 1;
+  if (confirm(`Remove ${n}'s face?` + (last ? " It's the last one, so Face lock turns off." : ""))) api("/api/face/forget", { name: n });
+});
 
 function render(withLogs) {
   if (S.app && S.app !== "-") seenApps.add(S.app.replace(" (default)", ""));

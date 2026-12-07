@@ -146,7 +146,7 @@ class Server:
             "recording": rec, "result": e.record_result, "log_count": e.log_count,
             "settings": cfg.settings, "profiles": cfg.data["profiles"],
             "custom": {k: len(v) for k, v in cfg.custom.items()}, "version": cfg.version,
-            "face": {"available": e.face.available, "enrolled": e.face.enrolled,
+            "face": {"available": e.face.available, "enrolled": e.face.enrolled, "people": e.face.names,
                      "teaching": max(0.0, e.face.teach["end"] - time.perf_counter()) if e.face.teach else None,
                      "result": e.face.result, "locked": bool(st.get("locked")), "seen": bool(st.get("face"))},
         }
@@ -225,11 +225,13 @@ class Server:
                 return {"ok": False, "error": "The face models are missing from this install."}
             if not e.running:
                 e.start()
-            e.face.start_teach(time.perf_counter())
+            name = " ".join(str(body.get("name") or "").split())[:30] or "Me"
+            e.face.start_teach(time.perf_counter(), name)
         elif path == "/api/face/forget":
-            e.face.forget()
-            cfg.settings["face_lock"] = False
-            cfg.save()
+            e.face.forget(body.get("name"))
+            if not e.face.enrolled:
+                cfg.settings["face_lock"] = False
+                cfg.save()
         elif path == "/api/custom/delete":
             n = body.get("name")
             with cfg.lock:

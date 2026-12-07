@@ -421,7 +421,7 @@ class Engine:
                     desk.update(now, raw, stab.current, anchor,
                                 s.get("desktop_slide", True) and not self.paused and fast.g is None
                                 and not grab.active and not switcher.open and not second_hand
-                                and intent.formed_into("four", "open_palm"))
+                                and intent.settled(now))   # a slide proves itself: still start, then travel
                     if desk.busy:
                         swipe._reset()
 

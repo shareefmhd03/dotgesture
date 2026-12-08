@@ -72,6 +72,7 @@ DEFAULT_CONFIG = {
         "pointer_mode": "trackpad",
         "sensitivity": 3.0,
         "acceleration": 2.5,
+        "precision": 0.6,
         "pointer_jitter": 0.018,
         "pointer_grace_ms": 250,
         "finger_weight": 0.6,

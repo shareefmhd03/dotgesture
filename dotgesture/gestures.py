@@ -48,6 +48,7 @@ class Trackpad:
         self.last = self.rest = self.hold = None
         self.moving = False
         self.hold_t = 0.0
+        self.vs = 0.0                     # hand speed, averaged over ~0.15 s
 
     def update(self, x, y, t, s, screen_w, aspect):
         y = y * aspect                    # frame height is shorter than its width
@@ -75,8 +76,19 @@ class Trackpad:
             self.rest = self.hold
         v = math.hypot(dx, dy) / dt       # frame widths per second
         accel = 1 + s.get("acceleration", 2.0) * min(v / 0.5, 2.5)
-        gain = s.get("sensitivity", 2.0) * screen_w * accel
+        gain = s.get("sensitivity", 2.0) * screen_w * accel * self.precision(v, dt, s)
         return dx * gain, dy * gain
+
+    def precision(self, v, dt, s):
+        """Precision zone: slow, careful movement (homing in on a small button) moves the
+        cursor less per centimetre, like a mouse's 'enhance pointer precision'; normal and
+        fast moves are untouched. Judged on the speed averaged over a few frames, so one
+        quick frame of camera noise doesn't count as a fast move."""
+        self.vs += (v - self.vs) * min(dt / 0.15, 1.0)
+        lo = 1.0 - s.get("precision", 0.6)          # gain left at the slowest speeds
+        k = min(max((self.vs - 0.03) / (0.25 - 0.03), 0.0), 1.0)
+        k = k * k * (3 - 2 * k)                     # smooth step: no sudden change in feel
+        return lo + (1 - lo) * k
 
 
 def finger_weight(clf, s):
@@ -235,6 +247,8 @@ class BuiltinClassifier:
         self.p_idx = None
         self.p_ext = None    # tightest pinch while pinched / widest opening since release
         self.pinch_age = 0   # frames the current pinch has lasted
+        self.apart_age = 99  # frames since thumb and index were clearly apart
+        self.folded = False  # the current pinch was made with the index already folded
         self.rel_age = 99    # frames since the last pinch let go
         self.bends = [1.0] * 4
         self.thumb_across = None   # with four fingers up: where the thumb tip sits (see classify)
@@ -296,14 +310,25 @@ class BuiltinClassifier:
             mbend = _cos(wl[9], wl[10], wl[11], wl[12])
             mid_close = mbend > (-0.3 if self.pinching_mid else 0.05)
         touching = idx_close
+        # frames since the thumb and index were clearly apart (fingers coming together)
+        self.apart_age = 0 if p_idx > pinch_on + 0.12 else self.apart_age + 1
         if wl and idx_close:
             # In a fist the thumb often rests right on the curled index fingertip, which
             # looks just like a pinch. Measured on the user's resting fist, the index
             # finger's bend (1 = straight) never rose above 0.01; their real pinches start
-            # at about 0.1 and then fold further. So a pinch must *start* with the finger
-            # a little open (> 0.05), and once started it holds however far it folds.
+            # at about 0.1 and then fold further. So a pinch normally *starts* with the
+            # finger a little open (> 0.05), and once started it holds however far it folds.
+            # A pinch made with the finger already folded (a hooked index meeting the thumb)
+            # counts too, if it's deliberate: fingertips pressed tip to tip (resting fists
+            # measured 0.41 at their closest) and brought together just now, or the second
+            # tap of a double-tap. A resting fist does neither.
             bend = _cos(wl[5], wl[6], wl[7], wl[8])
-            idx_close = bend > (-0.3 if self.pinching else 0.05)
+            if self.pinching:
+                idx_close = bend > -0.3 or self.folded
+            else:
+                self.folded = (bend <= 0.05 and p_idx < 0.22
+                               and (self.apart_age <= 12 or self.rel_age <= 15))
+                idx_close = bend > 0.05 or self.folded
         if idx_close and mid_close:  # both touching: the closer one wins
             idx_close, mid_close = p_idx <= p_mid, p_mid < p_idx
         self.pinching, self.pinching_mid = idx_close, mid_close

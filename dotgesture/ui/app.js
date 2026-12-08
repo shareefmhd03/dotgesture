@@ -312,6 +312,7 @@ function renderSettings() {
 
 const ADV = [
   ["pointer_mode", "Pointer mode (trackpad or absolute)", "text"],
+  ["precision", "Precision when moving slowly (0 = off, 0.8 = very fine)"],
   ["smoothing", "Smoothing when slow (higher = snappier)"], ["responsiveness", "Snappiness when fast"],
   ["pointer_jitter", "Shake filter"], ["finger_weight", "Fingertip share of cursor steering (0–1)"], ["pointer_grace_ms", "Keep tracking through dropouts (ms)", "int"],
   ["click_frames", "Frames before a pinch clicks", "int"], ["click_rollback_ms", "Click where the cursor was (ms ago)", "int"],

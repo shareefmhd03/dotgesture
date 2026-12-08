@@ -2,7 +2,9 @@
 
 The camera is turned off then (battery, and the camera light goes out: nothing is watched
 while you're away) and back on when you return. Windows tells a window about these events,
-so a hidden window on its own thread listens for them; nothing is polled.
+so a hidden window on its own thread listens for them. The lock notice alone proved
+unreliable (a real lock once never arrived), so the lock state is also read from Windows
+once a second (0.07 ms a time).
 """
 import ctypes
 import threading
@@ -62,6 +64,32 @@ user32.DestroyWindow.argtypes = [wintypes.HWND]
 wtsapi32.WTSRegisterSessionNotification.argtypes = [wintypes.HWND, wintypes.DWORD]
 wtsapi32.WTSUnRegisterSessionNotification.argtypes = [wintypes.HWND]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+wtsapi32.WTSRegisterSessionNotification.restype = wintypes.BOOL
+wtsapi32.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+wtsapi32.WTSQuerySessionInformationW.restype = wintypes.BOOL
+wtsapi32.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+WTS_CURRENT_SESSION, WTSSessionInfoEx = 0xFFFFFFFF, 25
+
+
+class WTSINFOEX_LEVEL1_W(ctypes.Structure):
+    _fields_ = [("SessionId", wintypes.ULONG), ("SessionState", ctypes.c_int), ("SessionFlags", wintypes.LONG)]
+
+
+def session_locked():
+    """True / False from Windows' own lock state, or None if it can't be read.
+    (SessionFlags: 0 = locked, 1 = unlocked, on Windows 10 and 11.)"""
+    buf, n = ctypes.c_void_p(), wintypes.DWORD()
+    if not wtsapi32.WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx,
+                                                 ctypes.byref(buf), ctypes.byref(n)):
+        return None
+    try:
+        if n.value < 8 + ctypes.sizeof(WTSINFOEX_LEVEL1_W):
+            return None
+        flags = ctypes.cast(buf.value + 8, ctypes.POINTER(WTSINFOEX_LEVEL1_W)).contents.SessionFlags
+        return {0: True, 1: False}.get(flags)
+    finally:
+        wtsapi32.WTSFreeMemory(buf)
 
 
 class SessionWatch:
@@ -75,7 +103,17 @@ class SessionWatch:
         self.resumed = 0
         self.hwnd = None
         self._proc = WNDPROC(self._wndproc)     # kept alive: Windows calls it
+        self._alive = True
         threading.Thread(target=self._run, daemon=True, name="session-watch").start()
+        threading.Thread(target=self._poll, daemon=True, name="session-poll").start()
+
+    def _poll(self):
+        import time
+        while self._alive:
+            st = session_locked()
+            if st is not None and st != self.locked:
+                self.locked = st
+            time.sleep(1.0)
 
     @property
     def away(self):
@@ -86,8 +124,10 @@ class SessionWatch:
             if msg == WM_WTSSESSION_CHANGE:
                 if wp == WTS_SESSION_LOCK:
                     self.locked = True
+                    self.log("Windows: session locked")
                 elif wp == WTS_SESSION_UNLOCK:
                     self.locked = False
+                    self.log("Windows: session unlocked")
             elif msg == WM_POWERBROADCAST:
                 if wp == PBT_APMSUSPEND:
                     self.sleeping = True
@@ -97,7 +137,10 @@ class SessionWatch:
                 elif wp == PBT_POWERSETTINGCHANGE and lp:
                     st = ctypes.cast(lp, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
                     if bytes(st.PowerSetting) == bytes(DISPLAY_STATE):
-                        self.display_off = st.Data[0] == 0
+                        off = st.Data[0] == 0
+                        if off != self.display_off:
+                            self.log("Windows: display " + ("off" if off else "on"))
+                        self.display_off = off
                 return 1
             elif msg == WM_CLOSE:
                 user32.DestroyWindow(hwnd)
@@ -120,9 +163,12 @@ class SessionWatch:
                                                0, 0, 0, 0, None, None, hinst, None)
             if not self.hwnd:
                 raise OSError(ctypes.get_last_error())
-            wtsapi32.WTSRegisterSessionNotification(self.hwnd, NOTIFY_FOR_THIS_SESSION)
+            if not wtsapi32.WTSRegisterSessionNotification(self.hwnd, NOTIFY_FOR_THIS_SESSION):
+                self.log(f"Lock notices unavailable (error {ctypes.get_last_error()}); checking every second instead")
             note = user32.RegisterPowerSettingNotification(self.hwnd, ctypes.byref(DISPLAY_STATE),
                                                            DEVICE_NOTIFY_WINDOW_HANDLE)
+            if not note:
+                self.log(f"Screen-off notices unavailable (error {ctypes.get_last_error()})")
             msg = wintypes.MSG()
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 user32.TranslateMessage(ctypes.byref(msg))
@@ -133,6 +179,7 @@ class SessionWatch:
             self.log(f"Couldn't watch for screen lock ({e}); the camera stays on while locked")
 
     def close(self):
+        self._alive = False
         if self.hwnd:
             wtsapi32.WTSUnRegisterSessionNotification(self.hwnd)
             user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)

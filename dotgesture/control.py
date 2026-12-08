@@ -16,11 +16,23 @@ COMMANDS = ["show", "hide", "pause", "resume", "toggle_pause", "camera_on", "cam
 
 
 def write_status(data):
-    os.makedirs(RUN_DIR, exist_ok=True)
-    tmp = STATUS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    os.replace(tmp, STATUS_PATH)
+    """Returns False if it couldn't be written this time (the next second's write will be).
+    Replacing the file fails while DotDeck happens to be reading it (Windows won't replace
+    an open file), so try a few times, and never let that become an error."""
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        tmp = STATUS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except OSError:
+        return False
+    for _ in range(5):
+        try:
+            os.replace(tmp, STATUS_PATH)
+            return True
+        except OSError:
+            time.sleep(0.02)
+    return False
 
 
 def read_status():

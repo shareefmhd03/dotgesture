@@ -238,8 +238,21 @@ class App:
         })
 
     def tick(self):
+        """Runs every 150 ms for the app's whole life. An error in one round must never stop
+        it: once it stopped (a status write failed), the app kept the camera on but no
+        longer heard DotDeck, the lock watcher or the tray."""
         if self._closing:
             return
+        try:
+            self._tick()
+        except Exception as e:
+            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+            if self._tick_errors <= 3 or self._tick_errors % 100 == 0:
+                self.engine.log(f"Background check hit an error ({self._tick_errors}): {e!r}")
+        if not self._closing:
+            self.root.after(150, self.tick)
+
+    def _tick(self):
         t = time.time()
         while not self.tray.commands.empty():     # chosen from the tray icon
             self._handle_command(self.tray.commands.get_nowait(), source="tray")
@@ -272,7 +285,6 @@ class App:
         if self.engine.paused != self._was_paused:
             self._was_paused = self.engine.paused
             self._show_badge(self._was_paused)
-        self.root.after(150, self.tick)
 
     def _check_away(self):
         w, e = self.watch, self.engine

@@ -46,8 +46,16 @@ def _set_throttling(opt_out):
                                                ctypes.byref(s), ctypes.sizeof(s)))
 
 
+_on = False
+
+
 def full_speed(on=True):
-    """Process-wide: no efficiency mode, precise timers, above-normal priority. Returns a note."""
+    """Process-wide: no efficiency mode, precise timers, above-normal priority. Returns a note.
+    Turned off again while nobody is in front of the camera, so Windows can save power."""
+    global _on
+    if on == _on:
+        return "unchanged"
+    _on = on
     ok_eco = _set_throttling(on)
     ok_pri = bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(),
                                             ABOVE_NORMAL_PRIORITY_CLASS if on else NORMAL_PRIORITY_CLASS))

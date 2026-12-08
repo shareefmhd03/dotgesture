@@ -240,7 +240,7 @@ class Engine:
         last_seen = time.perf_counter()
         fps_t, fps_n = time.perf_counter(), 0
         last_cursor = None
-        prev_small, last_detect = None, 0.0
+        prev_small, last_detect, last_motion = None, 0.0, 0.0
         try:
             while self.running:
                 s = self.cfg.settings
@@ -262,6 +262,8 @@ class Engine:
                         small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (80, 60))
                         moved = prev_small is None or cv2.absdiff(small, prev_small).mean() > 2.5
                         prev_small = small
+                        if moved:
+                            last_motion = now
                         run_detect = moved or now - last_detect > 2.0
                     else:
                         prev_small = None
@@ -286,7 +288,10 @@ class Engine:
                         if res.hand_landmarks:
                             found = res
                     lock_on = bool(s.get("face_lock")) and face.enrolled
-                    face.update(frame, now, idle=now - last_seen > 3 and not lock_on, check_owner=lock_on)
+                    # Nobody there: look for faces every 2 s. With face lock on, look again
+                    # as soon as the picture changes, so someone sitting down unlocks at once.
+                    face.update(frame, now, idle=now - last_seen > 3 and (not lock_on or now - last_motion > 1.0),
+                                check_owner=lock_on)
                     self.status["face"] = now - face.faces_t < face.KEEP_S
                     if lock_on and not face.owner_present(now):
                         # Face lock: nobody's hands count until the owner is in view.
@@ -608,7 +613,11 @@ class Engine:
                         with self.frame_lock:
                             self.frame = frame
                     if now - last_seen > 3 and not self.recording:
+                        if boost.full_speed(False) != "unchanged":
+                            self.log("Nobody in view: power saving on")
                         time.sleep(1 / max(s["idle_fps"], 1))  # nobody there: save battery
+                    elif boost.full_speed(True) != "unchanged":
+                        self.log("Hand in view: full speed")
                 except Exception as e:  # one bad frame must never stop gesture control
                     fast.release(glide)
                     errors += 1

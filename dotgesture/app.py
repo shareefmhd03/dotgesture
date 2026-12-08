@@ -43,6 +43,12 @@ user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.IsIconic.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, wintypes.UINT]
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+kernel32 = ctypes.windll.kernel32
+HWND_TOPMOST, HWND_NOTOPMOST = wintypes.HWND(-1), wintypes.HWND(-2)
 WM_CLOSE, SW_RESTORE, SW_MINIMIZE = 0x0010, 9, 6
 
 
@@ -72,13 +78,30 @@ def find_window():
 
 
 def bring_forward(hwnd):
+    """Put the window in front of everything, even when the click that asked for it
+    went to another program (DotDeck's page in the browser)."""
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
     # Windows only lets the app that last got input take the foreground; a tap of Alt
     # counts as that, so the window really comes to the front instead of just flashing.
     user32.keybd_event(0x12, 0, 0, 0)
     user32.keybd_event(0x12, 0, 2, 0)
-    user32.SetForegroundWindow(hwnd)
+    # Borrow the foreground window's input queue for a moment: then Windows treats the
+    # request as coming from the program the user is using.
+    fg = user32.GetForegroundWindow()
+    me = kernel32.GetCurrentThreadId()
+    them = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    joined = bool(them and them != me and user32.AttachThreadInput(me, them, True))
+    try:
+        user32.ShowWindow(hwnd, 5)                      # SW_SHOW
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        # and lift it above other windows even if the focus change is refused
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0003)    # no move/size
+        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0003)  # back to normal stacking
+    finally:
+        if joined:
+            user32.AttachThreadInput(me, them, False)
 
 
 class App:
@@ -98,6 +121,7 @@ class App:
         self._was_paused = False
         self._last_cmd = self._last_pub = self._last_win = 0.0
         self._closing = False
+        self._raise_until = 0.0
         self._build_badge()
         # Lives in the system tray; the window is opened from there (or DotDeck) when wanted.
         self.tray = tray.Tray(os.path.join(RES_DIR, "assets", "app.ico"),
@@ -134,6 +158,7 @@ class App:
                 "--renderer-process-limit=1"])
             self.tracked = True
             self.window_seen = time.time()
+            self._raise_until = time.time() + 10   # bring it to the front once it appears
         else:  # no Edge: use the default browser (closing that tab can't be noticed)
             webbrowser.open(self.server.url)
             self.tracked = False
@@ -223,6 +248,11 @@ class App:
                 self._handle_command(word)
                 if self._closing:
                     return
+        if self._raise_until and t < self._raise_until:
+            hwnd = find_window()          # the window we just opened has appeared
+            if hwnd and user32.IsWindowVisible(hwnd):
+                self._raise_until = 0.0
+                bring_forward(hwnd)
         if t - self._last_win >= 1:
             self._last_win = t
             self._check_window()
@@ -257,10 +287,34 @@ class App:
         self.root.mainloop()
 
 
+_mutex = None
+
+
+def _only_copy(wait_s=8.0):
+    """Hold a Windows lock that only one DotGesture can have. Two copies would fight
+    over the camera (one gets a black picture). A copy that is still closing gets a few
+    seconds to finish before this one gives up."""
+    global _mutex
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    deadline = time.time() + wait_s
+    while True:
+        h = k32.CreateMutexW(None, True, r"Local\DotGesture.single")
+        if h and ctypes.get_last_error() != 183:      # 183: it already exists
+            _mutex = h                                # held until this process ends
+            return True
+        if h:
+            k32.CloseHandle(ctypes.c_void_p(h))
+        st = control.running_instance()
+        if time.time() > deadline or (st and not st.get("exited")):
+            return False                              # a live copy is running: leave it be
+        time.sleep(0.5)
+
+
 def main():
     # --show: open the window too. --hidden (DotDeck, sign-in): start quietly in the tray.
     show, quiet = "--show" in sys.argv, "--hidden" in sys.argv
-    if control.running_instance():  # already running: opening it again shows the window
+    if not _only_copy():  # already running: opening it again shows the window
         if not quiet:
             control.send_command("show")
         return

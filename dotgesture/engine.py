@@ -188,12 +188,14 @@ class Engine:
         # hand finder runs on every frame while fewer hands than wanted are tracked), so the
         # one-hand tracker does the everyday work; this one only checks for a second hand a
         # couple of times a second, and takes over while both hands are in view.
+        # It's loaded only while a hand is around (17 ms to load) and unloaded after 30 s
+        # without one: idle, that's ~40 fewer threads and ~20 MB less memory.
         opts2 = vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=MODEL_PATH),
             running_mode=vision.RunningMode.VIDEO, num_hands=2,
             min_hand_detection_confidence=0.6, min_hand_presence_confidence=0.6,
             min_tracking_confidence=0.6)
-        landmarker2 = vision.HandLandmarker.create_from_options(opts2)
+        landmarker2 = None
         two_mode, two_seen, two_check = False, 0.0, 0.0
         prev_wrist = None
         builtin2 = BuiltinClassifier()
@@ -282,6 +284,8 @@ class Engine:
                             res = landmarker.detect_for_video(img, ts)
                             if res.hand_landmarks and now - two_check > 0.3:
                                 two_check = now
+                                if landmarker2 is None:
+                                    landmarker2 = vision.HandLandmarker.create_from_options(opts2)
                                 res2 = landmarker2.detect_for_video(img, ts)
                                 if len(res2.hand_landmarks) >= 2:
                                     two_mode, two_seen, res = True, now, res2
@@ -612,6 +616,9 @@ class Engine:
                         self._draw(frame, lm, s, cursor_on)
                         with self.frame_lock:
                             self.frame = frame
+                    if landmarker2 is not None and not two_mode and now - last_seen > 30:
+                        landmarker2.close()
+                        landmarker2 = None
                     if now - last_seen > 3 and not self.recording:
                         if boost.full_speed(False) != "unchanged":
                             self.log("Nobody in view: power saving on")
@@ -633,7 +640,8 @@ class Engine:
             grab.drop()
             two.stop()
             landmarker.close()
-            landmarker2.close()
+            if landmarker2 is not None:
+                landmarker2.close()
             cap.release()
             with self.frame_lock:
                 self.frame = None

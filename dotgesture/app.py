@@ -20,7 +20,7 @@ except Exception:
 
 import psutil
 
-from . import control, tray, web
+from . import control, sessionwatch, tray, web
 from .config import APP_DIR, RES_DIR, Config
 from .engine import Engine
 
@@ -122,6 +122,10 @@ class App:
         self._last_cmd = self._last_pub = self._last_win = 0.0
         self._closing = False
         self._raise_until = 0.0
+        # Screen locked, display off or asleep: camera off until you're back.
+        self.watch = sessionwatch.SessionWatch(self.engine.log)
+        self._away_off = False          # we turned the camera off because of that
+        self._resumed = 0
         self._build_badge()
         # Lives in the system tray; the window is opened from there (or DotDeck) when wanted.
         self.tray = tray.Tray(os.path.join(RES_DIR, "assets", "app.ico"),
@@ -230,7 +234,7 @@ class App:
             "pid": os.getpid(), "time": time.time(), "camera": e.running, "paused": e.paused,
             "gesture": st["gesture"], "hand": st["hand"], "app": st["app"], "fps": round(st["fps"], 1),
             "error": e.error, "window": self.window_open, "port": self.server.port,
-            "log_count": e.log_count, "logs": list(e.logs)[-20:], "switch_gesture": st.get("switch_gesture"), "face": st.get("face"),
+            "log_count": e.log_count, "logs": list(e.logs)[-20:], "switch_gesture": st.get("switch_gesture"), "face": st.get("face"), "away": self._away_off,
         })
 
     def tick(self):
@@ -261,6 +265,7 @@ class App:
         if t - self._last_pub >= 1:
             self._last_pub = t
             self._publish()
+        self._check_away()
         e = self.engine
         self.tray.set_tip("DotGesture · " + ("camera off" if not e.running else
                                              "paused" if e.paused else "watching"))
@@ -269,10 +274,30 @@ class App:
             self._show_badge(self._was_paused)
         self.root.after(150, self.tick)
 
+    def _check_away(self):
+        w, e = self.watch, self.engine
+        if w.away:
+            if e.running and not self._away_off:
+                self._away_off = True
+                e.log("Screen locked or off: camera off until you're back")
+                e.stop()
+        elif self._away_off:
+            self._away_off = False
+            self._resumed = w.resumed
+            e.log("You're back: camera on")
+            e.start()
+        elif w.resumed != self._resumed:
+            self._resumed = w.resumed
+            if e.running:       # back from sleep without a lock: the old camera link is dead
+                e.log("Back from sleep: restarting the camera")
+                e.stop()
+                e.start()
+
     def close(self):
         if self._closing:
             return
         self._closing = True
+        self.watch.close()
         self.tray.close()
         self.close_window()
         self.engine.stop()

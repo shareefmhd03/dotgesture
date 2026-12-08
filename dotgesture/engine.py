@@ -84,6 +84,31 @@ class FrameGrabber:
         self.thread.join(timeout=2)
 
 
+def open_camera(index):
+    """Open the webcam, returning (capture, route name).
+
+    Windows Media Foundation (MSMF) first: measured on this laptop it is ready in 0.9 s
+    and gives 30 fps, where DirectShow took 2-2.7 s (setting each property renegotiates
+    with the camera) and, ignoring the MJPG request, delivered 20 fps. DirectShow stays
+    as the fallback for cameras MSMF can't open."""
+    cap = cv2.VideoCapture(index, cv2.CAP_MSMF)
+    if cap.isOpened():
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        if cap.read()[0]:
+            return cap, "Media Foundation"
+    cap.release()
+    cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    # Ask for compressed 30 fps; many webcams only reach 30 fps at 640x480 in MJPG.
+    # Cameras that can't simply ignore the request.
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap, "DirectShow"
+
+
 def ensure_model(log):
     """The hand model ships with the app. Nothing is downloaded at run time: the app
     makes no internet connections at all, and camera data never leaves this PC."""
@@ -122,6 +147,7 @@ class Engine:
         if self.running:
             return
         self.running, self.error = True, None
+        self.start_t = time.perf_counter()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -168,14 +194,9 @@ class Engine:
 
     def _loop(self):
         s = self.cfg.settings
-        cap = cv2.VideoCapture(int(s["camera_index"]), cv2.CAP_DSHOW)
-        # Ask for compressed 30 fps; many webcams only reach 30 fps at 640x480 in MJPG.
-        # Cameras that can't simply ignore the request.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        cap.set(cv2.CAP_PROP_FPS, 30)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        t_open = time.perf_counter()
+        cap, route = open_camera(int(s["camera_index"]))
+        t_cam = time.perf_counter() - t_open
         if not cap.isOpened():
             raise RuntimeError("Could not open the camera (is another app using it?)")
         opts = vision.HandLandmarkerOptions(
@@ -228,7 +249,8 @@ class Engine:
         fw = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640
         fh = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480
         aspect = fh / fw  # makes up/down and left/right hand movement equally fast
-        self.log(f"Camera started ({int(fw)}x{int(fh)}, {cap.get(cv2.CAP_PROP_FPS):.0f} fps requested)")
+        self.log(f"Camera started ({int(fw)}x{int(fh)} via {route}; camera {t_cam:.1f} s, "
+                 f"ready {time.perf_counter() - self.start_t:.1f} s after start)")
 
         t0 = time.perf_counter()
         last_ts = -1
@@ -632,20 +654,28 @@ class Engine:
                         self.log(f"Skipped a frame after an error ({errors}): {e!r}")
 
         finally:
-            grabber.stop()
-            fast.release(glide)
+            steps, t_stop = [], time.perf_counter()
+
+            def step(name, fn, *a):
+                t = time.perf_counter()
+                fn(*a)
+                steps.append((time.perf_counter() - t, name))
+            step("camera thread", grabber.stop)
+            step("mouse", fast.release, glide)
             glide.end()
-            dispatcher.end()
-            switcher.close()
+            step("keys", dispatcher.end)
+            step("app switcher", switcher.close)
             grab.drop()
             two.stop()
-            landmarker.close()
+            step("hand tracker", landmarker.close)
             if landmarker2 is not None:
-                landmarker2.close()
-            cap.release()
+                step("two-hand tracker", landmarker2.close)
+            step("camera release", cap.release)
             with self.frame_lock:
                 self.frame = None
-            self.log("Camera stopped")
+            took = time.perf_counter() - t_stop
+            slow = max(steps)
+            self.log(f"Camera stopped ({took:.1f} s" + (f"; slowest: {slow[1]} {slow[0]:.1f} s)" if took > 0.5 else ")"))
 
     def _record_sample(self, feat, now, seen=None):
         r = self.recording

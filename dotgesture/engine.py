@@ -313,7 +313,7 @@ class Engine:
                         if len(keep) < len(found.hand_landmarks):
                             if now - face_note > 10:
                                 face_note = now
-                                self.log("Hand at your face: ignored")
+                                self.log(f"Hand at your face: ignored (hand {face.last_ratio:.2f} of the face's size)")
                             found = _subset(found, keep) if keep else None
 
                     if custom.version != self.cfg.version:
@@ -350,6 +350,7 @@ class Engine:
                         prev_wrist = lm[0]
                         hand = found.handedness[pi][0].category_name if found.handedness else "Right"
                         anchor = palm_anchor(lm)
+                        builtin.up = builtin2.up = face.head_up(now)   # thumbs up = toward your head
                         feat = features(lm, hand)
                         wlist = getattr(found, "hand_world_landmarks", None) or []
                         wl = [(p.x, p.y, p.z) for p in wlist[pi]] if len(wlist) > pi else None

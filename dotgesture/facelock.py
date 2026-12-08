@@ -54,6 +54,9 @@ class FaceGuard:
         self.faces, self.faces_t = [], -100.0   # [(x, y, w, h)] normalized, latest look
         self.allowed = []                        # [[box, time, name]] recognised added people
         self.last = -100.0
+        self.ang = 0                             # turn (degrees) that last found a face
+        self.last_ratio = None                   # hand / face size the last time a hand was at the face
+        self.up, self.up_t = (0.0, -1.0), -100.0  # head's "up" in the picture, from the face
         self.teach = None                        # {"end", "name", "feats", "crowd"} while adding
         self.result = None                       # outcome of the last adding, for the window
 
@@ -139,15 +142,17 @@ class FaceGuard:
                 self._finish_teach()
             return
         self.last = now
-        img = cv2.resize(frame, (self.W, self.H))
-        _, found = self.det.detect(img)
-        found = [] if found is None else sorted(found, key=lambda f: -f[2] * f[3])[:4]
+        found = self._find(frame)          # [(row in the camera's small copy, ...)]
         if len(found):
-            self.faces = [(f[0] / self.W, f[1] / self.H, f[2] / self.W, f[3] / self.H) for f in found]
+            self.faces = [_box(f, self.W, self.H) for f in found]
             self.faces_t = now
+            self.up, self.up_t = _head_up(found[0], self.W, self.H), now
+        if found and (self.teach or (check_owner and self.people)):
+            turned, M = _turn(frame, self.ang)   # the face upright again, full size, for recognising
+            sx, sy = frame.shape[1] / self.W, frame.shape[0] / self.H
         if self.teach:
             if len(found) == 1:
-                self.teach["feats"].append(self._feature(frame, found[0]))
+                self.teach["feats"].append(self._feature(turned, M, sx, sy, found[0]))
             elif len(found) > 1:
                 self.teach["crowd"] += 1
             if now > self.teach["end"]:
@@ -156,9 +161,8 @@ class FaceGuard:
         self.allowed = [a for a in self.allowed if now - a[1] < self.STAY_S]
         if not (check_owner and self.people and self.rec is not None):
             return
-        for f in found:
-            box = (f[0] / self.W, f[1] / self.H, f[2] / self.W, f[3] / self.H)
-            name, sim = self._who(self._feature(frame, f))
+        for f, box in zip(found, self.faces):
+            name, sim = self._who(self._feature(turned, M, sx, sy, f))
             prev = next((a for a in self.allowed if _overlap(box, a[0]) > 0.3), None)
             if sim >= self.MATCH or (prev and sim >= self.MATCH_SAME_SPOT):
                 if prev:
@@ -170,13 +174,57 @@ class FaceGuard:
             elif prev and sim < 0.2:
                 self.allowed.remove(prev)       # clearly someone else sitting there now
 
-    def _feature(self, frame, face):
-        # found on the small copy; cut out of the full-size frame for a sharper face
-        sx, sy = frame.shape[1] / self.W, frame.shape[0] / self.H
-        f = face.copy()
-        f[0:14:2] *= sx
-        f[1:14:2] *= sy
-        crop = self.rec.alignCrop(frame, f)
+    TURNS = (0, 90, -90, -180, 45, -45, 135, -135)
+
+    def _find(self, frame):
+        """Faces in the frame, also turned sideways, upside down or half-way when none
+        is upright (the laptop tilted while lying down). Each face comes back as YuNet's
+        row of numbers, but in the camera's own small-copy pixels (upright or not)."""
+        small = cv2.resize(frame, (self.W, self.H))
+        best = None                      # (score, angle, matrix, faces)
+        near = [self.ang, _wrap(self.ang + 45), _wrap(self.ang - 45)]
+        for group in (near, [a for a in self.TURNS if a not in near]):
+            for ang in group:
+                img, M = _turn(small, ang)
+                self.det.setInputSize((img.shape[1], img.shape[0]))
+                _, found = self.det.detect(img)
+                if found is None or not len(found):
+                    continue
+                # The right turn shows an upright face and scores about 0.9; a turn 45 or
+                # more degrees off can still report a face, but scores clearly lower.
+                score = float(max(found, key=lambda x: x[2] * x[3])[14])
+                if best is None or score > best[0]:
+                    best = (score, ang, M, found)
+            if best is not None and best[0] >= 0.85:
+                break                    # convincing: no need to try the other turns
+        if best is not None:
+            _, ang, M, found = best
+            self.ang = ang
+            inv = cv2.invertAffineTransform(M)
+            out = []
+            for f in sorted(found, key=lambda x: -x[2] * x[3])[:4]:
+                g = f.copy()
+                corners = [(f[0], f[1]), (f[0] + f[2], f[1]), (f[0], f[1] + f[3]), (f[0] + f[2], f[1] + f[3])]
+                back = [_apply(inv, p) for p in corners]
+                xs, ys = [p[0] for p in back], [p[1] for p in back]
+                g[0], g[1], g[2], g[3] = min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+                for k in range(4, 14, 2):
+                    g[k], g[k + 1] = _apply(inv, (f[k], f[k + 1]))
+                out.append(g)
+            return out
+        self.det.setInputSize((self.W, self.H))
+        return []
+
+    def _feature(self, turned, M, sx, sy, face):
+        """The face's 128 numbers, cut out of the full-size frame turned upright, so the
+        face is sharper than in the small copy."""
+        g = face.copy()
+        for k in range(4, 14, 2):
+            g[k], g[k + 1] = _apply(M, (face[k] * sx, face[k + 1] * sy))
+        cx, cy = _apply(M, ((face[0] + face[2] / 2) * sx, (face[1] + face[3] / 2) * sy))
+        size = max(face[2] * sx, face[3] * sy) * (0.75 if self.ang % 90 else 1.0)
+        g[0], g[1], g[2], g[3] = cx - size / 2, cy - size / 2, size, size
+        crop = self.rec.alignCrop(turned, g)
         v = self.rec.feature(crop).flatten()
         return v / (np.linalg.norm(v) or 1.0)
 
@@ -213,19 +261,62 @@ class FaceGuard:
                 return False
         return True
 
+    def head_up(self, now):
+        return self.up if now - self.up_t < self.KEEP_S else (0.0, -1.0)
+
     def hand_at_face(self, lm, now):
-        """A hand resting on a face or head: mostly inside that head's area, and about
-        as big as the face (a hand held up toward the camera looks bigger)."""
+        """A hand resting on a face or head: over the face itself (with a little room
+        for the forehead and hair), and at the face's distance from the camera. Measured:
+        a hand's wrist-to-knuckle length is about half a face box's height at the same
+        distance, so a hand held up toward the camera looks clearly bigger than that.
+        (The first version used a much bigger area; lying down close to the laptop it
+        covered nearly the whole picture and swallowed every hand.)"""
         if now - self.faces_t > self.KEEP_S:
             return False
         size = math.dist(lm[0][:2], lm[9][:2])
         for x, y, w, h in self.faces:
-            x0, x1 = x - 0.35 * w, x + 1.35 * w          # cheeks and ears
-            y0, y1 = y - 0.7 * h, y + 1.3 * h            # top of the head to the chin
+            m = 0.15 * max(w, h)
+            x0, x1, y0, y1 = x - m, x + w + m, y - m, y + h + m
             inside = sum(1 for p in lm if x0 <= p[0] <= x1 and y0 <= p[1] <= y1) / len(lm)
-            if inside >= 0.6 and size < 1.1 * h:
+            if inside >= 0.6 and size < 0.55 * max(w, h):
+                self.last_ratio = size / max(w, h)
                 return True
         return False
+
+
+def _turn(img, ang):
+    """The picture turned by `ang` degrees (counter-clockwise), on a canvas big enough
+    to hold all of it, and the 2x3 matrix that takes a point there."""
+    if not ang:
+        return img, np.array([[1.0, 0, 0], [0, 1.0, 0]])
+    h, w = img.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, 1.0)
+    c, s = abs(M[0, 0]), abs(M[0, 1])
+    nw, nh = int(h * s + w * c), int(h * c + w * s)
+    M[0, 2] += nw / 2 - w / 2
+    M[1, 2] += nh / 2 - h / 2
+    return cv2.warpAffine(img, M, (nw, nh)), M
+
+
+def _wrap(a):
+    return (a + 180) % 360 - 180
+
+
+def _apply(M, p):
+    return (M[0, 0] * p[0] + M[0, 1] * p[1] + M[0, 2], M[1, 0] * p[0] + M[1, 1] * p[1] + M[1, 2])
+
+
+def _box(f, W, H):
+    """A face row (camera small-copy pixels) as a box in 0-1 picture coordinates."""
+    return (f[0] / W, f[1] / H, f[2] / W, f[3] / H)
+
+
+def _head_up(f, W, H):
+    """Which way is up for this face, in 0-1 picture coordinates: mouth to eyes."""
+    dx = ((f[4] + f[6]) - (f[10] + f[12])) / 2 / W
+    dy = ((f[5] + f[7]) - (f[11] + f[13])) / 2 / H
+    n = math.hypot(dx, dy) or 1.0
+    return (dx / n, dy / n)
 
 
 def _overlap(a, b):

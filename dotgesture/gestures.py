@@ -239,6 +239,7 @@ class BuiltinClassifier:
         self.bends = [1.0] * 4
         self.thumb_across = None   # with four fingers up: where the thumb tip sits (see classify)
         self.flat = False          # 3D finger guess overruled by the flat picture this frame
+        self.up = (0.0, -1.0)      # which way is "up" for you in the picture (your head's way)
 
     def _pinch_state(self, p, pinch_on, pinch_off):
         """Pinch with relative hysteresis: a quick tap-tap never opens the fingers wide,
@@ -347,7 +348,10 @@ class BuiltinClassifier:
                 return None
             if touching:    # thumb on the index finger: a pinch in progress, never a thumbs up
                 return None
-            dy = (lm[4][1] - lm[2][1]) / size
+            # "Up" is toward your head, not the top of the picture: lying down with the
+            # laptop tilted, a thumbs-up points sideways in the picture.
+            ux, uy = self.up
+            dy = -((lm[4][0] - lm[2][0]) * ux + (lm[4][1] - lm[2][1]) * uy) / size
             # The thumb must stand clearly up (or down): a relaxed fist resting on its side
             # with the thumb loosely out is the commonest idle hand, and isn't a request.
             if dy < -0.5:

@@ -11,7 +11,7 @@ Either way works, and they don't conflict. Opening it a second time just brings 
 - **From the DotDeck dashboard:** open DotDeck and press **Start** on the **Gesture control** card. The card shows whether the camera is watching, the current gesture and which app profile is active. Its buttons are Show window, Hide window, Pause / resume gestures and Camera on / off. **Stop** closes DotGesture and releases the camera. Turn on "Start automatically with DotDeck" to have it ready at sign-in, and "Open the window when it starts" if you want the window as well (by default it starts in the tray).
 - **On its own:** double-click **DotGesture.bat**.
 
-The window is a clean, dark panel shown in a Microsoft Edge app window (no tabs or address bar). It is served by DotGesture itself on `127.0.0.1` with a random key, so other web pages can't control it. DotGesture starts in the **system tray**, without a window: click its tray icon to open the window, or right-click it for Open, Pause / resume, Camera on / off and Quit. Closing the window keeps DotGesture running in the tray. Windows 11 first puts new tray icons behind the **^** arrow; drag the DotGesture icon onto the taskbar to keep it in view. **Quit DotGesture** is also at the bottom of the window's sidebar. Keys 1–5 switch between the screens.
+The window is a clean, dark panel shown in a Brave app window, or Microsoft Edge where Brave is missing (no tabs or address bar). It is served by DotGesture itself on `127.0.0.1` with a random key, so other web pages can't control it. DotGesture starts in the **system tray**, without a window: click its tray icon to open the window, or right-click it for Open, Pause / resume, Camera on / off and Quit. Closing the window keeps DotGesture running in the tray. Windows 11 first puts new tray icons behind the **^** arrow; drag the DotGesture icon onto the taskbar to keep it in view. **Quit DotGesture** is also at the bottom of the window's sidebar. Keys 1–5 switch between the screens.
 
 The first run sets up Python packages, and the first camera start downloads Google's hand model (about 8 MB) into `models/`.
 
@@ -76,3 +76,7 @@ Triggers: **tap** fires once, **hold** fires after holding (per-mapping hold tim
 - DotGesture asks Windows not to slow it down when another app is in front (it opts out of Efficiency mode and raises its priority a little), so gestures work the same over a browser or video player.
 - **Face lock (Settings):** type a name, press **Add face** and have that person look at the camera alone for 5 s; add as many people as you like, then turn on **Only added people**. Gestures then work only while an added person is in view, and each hand belongs to the face it is nearest to, so someone not added sitting next to you can't take over. Recognition uses OpenCV's YuNet and SFace models in `models/`, all on this PC; faces are saved as numbers only (`owner_face.json`, never a picture) and **Remove** deletes a person. It stops other people using gestures; it is not a password.
 - Settings live in `config.json` and taught gestures in `custom_gestures.json`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The models in `models/` belong to their authors: `hand_landmarker.task` (Google MediaPipe, Apache 2.0), `face_detection_yunet_2023mar.onnx` (OpenCV Zoo, MIT) and `face_recognition_sface_2021dec.onnx` (OpenCV Zoo, Apache 2.0).

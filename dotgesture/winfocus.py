@@ -31,6 +31,9 @@ _cache = {}
 _lock = threading.Lock()
 # Apps that open as windows of another program (browser web apps): launch them as before.
 _PROXIES = {"chrome_proxy.exe", "msedge_proxy.exe"}
+# App windows drawn by the browser: "Open Brave" must not switch to these. A normal browser
+# window never matches, because its title ends with the browser's name.
+_APP_TITLES = {"DotGesture", "DotCare", "DotDeck"}
 
 
 def _resolve(target):
@@ -120,6 +123,12 @@ def app_windows():
     return out
 
 
+def _title(hwnd):
+    buf = ctypes.create_unicode_buffer(64)
+    user32.GetWindowTextW(wintypes.HWND(hwnd), buf, 64)
+    return buf.value
+
+
 def _bring_forward(hwnd):
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
@@ -141,6 +150,7 @@ def focus_existing(target):
     wins = [w for w in app_windows()
             if (k == "exe" and w[1] and w[1].lower() == val_l)
             or (k == "aumid" and w[2] and w[2].lower() == val_l)]
+    wins = [w for w in wins if _title(w[0]) not in _APP_TITLES]
     if not wins:
         return False
     fg = user32.GetForegroundWindow()

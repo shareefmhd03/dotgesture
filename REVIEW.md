@@ -1,6 +1,6 @@
 # Webcam gesture control: market review and design for DotGesture
 
-December 2026. The goal is to control a Windows laptop (Lenovo LOQ 15IRX9, built-in webcam) with hand gestures the user can customize, without buying extra hardware.
+December 2026. The goal is to control a Windows laptop with its built-in webcam with hand gestures the user can customize, without buying extra hardware.
 
 ## 1. What exists today
 

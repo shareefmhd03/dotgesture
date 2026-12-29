@@ -1,6 +1,7 @@
 """DotGesture: runs the gesture engine, serves its window and talks to the DotDeck card.
 
-The window is a local web page (dotgesture/ui) shown in a chromeless Microsoft Edge app window.
+The window is a local web page (dotgesture/ui) shown in a chromeless Brave app window (Microsoft Edge
+where Brave is missing).
 A hidden Tk root stays for the always-on-top "paused" badge and a light timer loop that handles
 commands from DotDeck and publishes status for it.
 """
@@ -25,12 +26,12 @@ from .config import APP_DIR, RES_DIR, Config
 from .engine import Engine
 
 TITLE = "DotGesture"
-EDGE_PATHS = [
-    os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
-    os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
-    os.path.expandvars(r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe"),
-]
-EDGE_PROFILE = os.path.join(APP_DIR, "run", "edge-profile")
+# (program, its own profile folder), in order of preference
+BROWSERS = [(os.path.expandvars(base + rel), os.path.join(APP_DIR, "run", profile))
+            for rel, profile in ((r"\BraveSoftware\Brave-Browser\Application\brave.exe", "brave-profile"),
+                                 (r"\Microsoft\Edge\Application\msedge.exe", "edge-profile"))
+            for base in ("%ProgramFiles%", "%ProgramFiles(x86)%", "%LocalAppData%")]
+BROWSER_EXES = {os.path.basename(p).lower() for p, _ in BROWSERS}
 BADGE_BG, BADGE_RED, BADGE_FG = "#1A0B0C", "#FF6B72", "#F5F5F7"
 
 user32 = ctypes.windll.user32
@@ -53,7 +54,7 @@ WM_CLOSE, SW_RESTORE, SW_MINIMIZE = 0x0010, 9, 6
 
 
 def find_window():
-    """The DotGesture Edge app window, or None."""
+    """The DotGesture app window, or None."""
     found = []
 
     def cb(hwnd, _):
@@ -66,7 +67,7 @@ def find_window():
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         try:
-            if psutil.Process(pid.value).name().lower() == "msedge.exe":
+            if psutil.Process(pid.value).name().lower() in BROWSER_EXES:
                 found.append(hwnd)
                 return False
         except psutil.Error:
@@ -114,7 +115,7 @@ class App:
         self.root.title(TITLE + " engine")
         self.root.withdraw()
         self.server = web.Server(self.cfg, self.engine, on_quit=lambda: self.root.after(0, self.close))
-        self.edge = None               # Popen of the window, when we started it
+        self.browser = None            # Popen of the window, when we started it
         self.tracked = False           # True once we know the window can be watched
         self.window_seen = 0.0         # last time the window was open
         self.window_open = False
@@ -146,11 +147,15 @@ class App:
         if hwnd:
             bring_forward(hwnd)
             return
-        edge = next((p for p in EDGE_PATHS if os.path.isfile(p)), None)
-        if edge:
-            os.makedirs(EDGE_PROFILE, exist_ok=True)
-            self.edge = subprocess.Popen([
-                edge, f"--app={self.server.url}", f"--user-data-dir={EDGE_PROFILE}",
+        exe, profile = next((b for b in BROWSERS if os.path.isfile(b[0])), (None, None))
+        if exe:
+            os.makedirs(profile, exist_ok=True)
+            state = os.path.join(profile, "Local State")
+            if exe.lower().endswith("brave.exe") and not os.path.exists(state):
+                with open(state, "w", encoding="utf-8") as f:   # new profile: no usage analytics, no banner about it
+                    f.write('{"brave":{"p3a":{"enabled":false,"notice_acknowledged":true},"stats":{"reporting_enabled":false}}}')
+            self.browser = subprocess.Popen([
+                exe, f"--app={self.server.url}", f"--user-data-dir={profile}",
                 "--no-first-run", "--no-default-browser-check", "--window-size=1260,820",
                 "--disable-features=Translate,msEdgeSidebarV2,msEdgeShopping", "--disable-sync",
                 "--disable-extensions", "--disable-component-update", "--disable-background-networking",
@@ -159,11 +164,12 @@ class App:
                 "--disable-breakpad", "--disable-crash-reporter", "--metrics-recording-only",
                 "--no-pings", "--disable-domain-reliability", "--disable-client-side-phishing-detection",
                 "--no-service-autorun",
+                "--proxy-server=127.0.0.1:9",   # nothing listens there, so it reaches only this PC
                 "--renderer-process-limit=1"])
             self.tracked = True
             self.window_seen = time.time()
             self._raise_until = time.time() + 10   # bring it to the front once it appears
-        else:  # no Edge: use the default browser (closing that tab can't be noticed)
+        else:  # no Brave or Edge: use the default browser (closing that tab can't be noticed)
             webbrowser.open(self.server.url)
             self.tracked = False
 
@@ -173,7 +179,7 @@ class App:
             user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
 
     def _check_window(self):
-        alive = bool(find_window()) or (self.edge is not None and self.edge.poll() is None)
+        alive = bool(find_window()) or (self.browser is not None and self.browser.poll() is None)
         if alive:
             self.window_seen = time.time()
         self.window_open = alive   # closing the window only hides DotGesture: it stays in the tray
